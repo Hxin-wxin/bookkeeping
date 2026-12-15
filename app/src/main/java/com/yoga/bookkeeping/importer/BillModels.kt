@@ -24,6 +24,8 @@ data class BillPreviewItem(
     val key: String,
     val record: BillRecord,
     val duplicateOf: Long? = null,
+    val suggestedEntryId: Long? = null,
+    val conflictWith: Long? = null,
     val relatedExpenseId: Long? = null,
     val included: Boolean = record.included,
 )

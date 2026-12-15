@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,6 +56,7 @@ fun SettingsScreen(
     onToggleNightly: (NightlyKind, Boolean) -> Unit,
     onSetNightlyTime: (NightlyKind, NightlyTime) -> Unit,
     onSetLockScreenDetails: (Boolean) -> Unit,
+    onPickPaymentScreenshot: () -> Unit,
     onImportBills: () -> Unit,
     onEncryptedBackup: () -> Unit,
     onCsvExport: () -> Unit,
@@ -109,8 +111,16 @@ fun SettingsScreen(
         }
         item {
             SectionCard(
+                title = "主动补录一笔付款",
+                subtitle = "可在支付宝或微信付款详情页使用“分享”发送给记账本；图片只在本机识别，一张图只对应一笔交易，结果始终先待确认。",
+            ) {
+                FilledTonalButton(onClick = onPickPaymentScreenshot) { Text("选择一张付款截图") }
+            }
+        }
+        item {
+            SectionCard(
                 title = "导入官方账单",
-                subtitle = "支持从系统文件选择器读取支付宝或微信导出的 CSV，以及带密码的账单压缩包。先预览，再入账。",
+                subtitle = "导入支付宝或微信导出的 CSV 或加密 ZIP。明确交易单号可自动确认和补充证据；相似记录只提示，冲突会暂停统计。",
             ) {
                 Button(onClick = onImportBills) { Text("选择账单并预览") }
             }
@@ -215,7 +225,7 @@ fun SettingsScreen(
         item {
             SectionCard(
                 title = "隐私与清空",
-                subtitle = "应用不申请网络权限，不包含广告、统计或崩溃上报。清空会删除账目、规则、额度、修改历史和导入记录，无法撤销；分类、渠道与提醒偏好保留。请先做完整备份。",
+                subtitle = "应用不申请网络权限，不包含广告、统计或崩溃上报。清空会删除账目、规则、额度、修改历史、关联证据和导入记录，无法撤销；分类、渠道与提醒偏好保留。请先做完整备份。",
             ) {
                 if (state.safetySnapshots.isNotEmpty()) {
                     Text(
@@ -259,7 +269,7 @@ fun SettingsScreen(
     if (confirmDelete) {
         ConfirmDialog(
             title = "彻底清空账本？",
-            text = "这会删除所有账目、商户规则、额度、修改历史、导入记录和备份时间。分类、渠道与通知偏好保留。此操作不能在应用内撤销；本机安全快照仅在恢复备份前自动生成。",
+            text = "这会删除所有账目、商户规则、额度、修改历史、关联证据、导入记录和备份时间。分类、渠道与通知偏好保留。此操作不能在应用内撤销；本机安全快照仅在恢复备份前自动生成。",
             confirmLabel = "确认彻底清空",
             onConfirm = { confirmDelete = false; onDeleteAll() },
             onDismiss = { confirmDelete = false },
@@ -452,7 +462,7 @@ private fun RuleManager(
 ) {
     var pattern by remember { mutableStateOf("") }
     var categoryId by remember { mutableStateOf<Long?>(null) }
-    var editingId by remember { mutableStateOf(0L) }
+    var editingId by remember { mutableLongStateOf(0L) }
     val recentExpenseCategories = recentCategoryIds(state.entries, state.categories, CategoryKind.EXPENSE)
     val selectableExpenseCategories = selectableCategoryIds(state.categories, CategoryKind.EXPENSE)
     ManagerFrame("商户分类规则", onDismiss) {

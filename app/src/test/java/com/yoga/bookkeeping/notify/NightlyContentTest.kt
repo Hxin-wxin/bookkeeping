@@ -106,6 +106,7 @@ class NightlyContentTest {
             occurredAt = dayStart + 12 * 60 * 60 * 1000,
             channelId = 1,
             categoryId = category?.let { 10 + id },
+            relatedEntryId = if (type == EntryType.REFUND) 1 else null,
             merchant = merchant,
             source = EntrySource.MANUAL,
         ),

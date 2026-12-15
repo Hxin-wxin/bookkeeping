@@ -92,6 +92,11 @@ fun BookkeepingApp(
         pendingImportPassword = ""
         pendingImportSource = null
     }
+    val screenshotLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) viewModel.captureScreenshot(uri)
+    }
     val restoreLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri -> viewModel.loadRestoreFile(uri) }
@@ -227,6 +232,14 @@ fun BookkeepingApp(
                     onToggleNightly = ::requestNightlyToggle,
                     onSetNightlyTime = viewModel::setNightlyTime,
                     onSetLockScreenDetails = viewModel::setLockScreenDetails,
+                    onPickPaymentScreenshot = {
+                        onBeforeExternalActivity()
+                        screenshotLauncher.launch(
+                            androidx.activity.result.PickVisualMediaRequest(
+                                ActivityResultContracts.PickVisualMedia.ImageOnly,
+                            ),
+                        )
+                    },
                     onImportBills = { showImportSetup = true },
                     onEncryptedBackup = { showBackupPassword = true },
                     onCsvExport = { showCsvWarning = true },
@@ -270,6 +283,10 @@ fun BookkeepingApp(
             onMarkTransfer = { target -> viewModel.markTransfer(latest.entry.id, target) },
             onVoid = { viewModel.voidEntry(latest.entry.id) },
             onRestore = { viewModel.restoreEntry(latest.entry.id) },
+            onAdoptOfficial = viewModel::adoptOfficialEvidence,
+            onKeepExisting = viewModel::keepExistingEntry,
+            onLinkRefund = viewModel::linkRefund,
+            onMergeEvidence = viewModel::mergeEvidence,
             onUpdate = { type, amount, time, channel, category, merchant, note, target, status, remember ->
                 viewModel.updateEntry(
                     latest.entry.id, type, amount, time, channel, category, merchant, note, target, status, remember,

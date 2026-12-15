@@ -56,6 +56,19 @@ class BillCsvParserTest {
         assertEquals("WECHAT", records.single().channelCode)
     }
 
+    @Test
+    fun withoutAnExplicitTransactionNumberOfficialRowStaysPending() {
+        val text = "交易时间,交易类型,交易对方,收/支,金额(元),支付方式,当前状态,交易单号\n" +
+            "2026-12-02 12:00:00,商户消费,商店,支出,38.00,零钱,支付成功,"
+        val record = BillCsvParser.parse(
+            text.toByteArray(),
+            "微信支付账单.csv",
+        ).records.single()
+
+        assertEquals(EntryStatus.PENDING, record.proposedStatus)
+        assertTrue(record.reason.contains("缺少"))
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun rejectsUnknownTableInsteadOfGuessing() {
         BillCsvParser.parse("a,b,c\n1,2,3".toByteArray(), "unknown.csv", EntrySource.ALIPAY_BILL)

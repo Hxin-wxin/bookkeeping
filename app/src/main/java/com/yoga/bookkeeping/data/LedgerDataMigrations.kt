@@ -11,6 +11,7 @@ import com.yoga.bookkeeping.domain.CategoryKind
  */
 object LedgerDataMigrations {
     fun apply(db: SQLiteDatabase) {
+        backfillLegacyEvidence(db)
         renameUntouchedDefault(
             db = db,
             id = 15,
@@ -42,6 +43,42 @@ object LedgerDataMigrations {
             kind = CategoryKind.EXPENSE,
             from = "交通",
             to = "当地交通",
+        )
+    }
+
+    /**
+     * Full backups made before evidence existed contain ledger rows only. Recreate
+     * minimal evidence so those records still participate in matching and correction.
+     */
+    internal fun backfillLegacyEvidence(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            INSERT OR IGNORE INTO evidence(
+                entry_id, platform, kind, external_id, content_hash, observed_type,
+                observed_status, amount_cents, occurred_at, merchant, state,
+                conflict_reason, import_id, created_at
+            )
+            SELECT
+                id,
+                CASE WHEN source LIKE 'WECHAT%' THEN 'WECHAT' ELSE 'ALIPAY' END,
+                CASE WHEN source LIKE '%BILL' THEN 'OFFICIAL_BILL' ELSE 'NOTIFICATION' END,
+                NULL,
+                'legacy:' || COALESCE(source_key, id),
+                type,
+                status,
+                amount_cents,
+                occurred_at,
+                merchant,
+                'ATTACHED',
+                '',
+                import_id,
+                created_at
+            FROM entries
+            WHERE source NOT IN ('MANUAL', 'RESTORED')
+              AND NOT EXISTS (
+                  SELECT 1 FROM evidence existing WHERE existing.entry_id = entries.id
+              )
+            """.trimIndent(),
         )
     }
 

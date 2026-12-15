@@ -13,8 +13,8 @@ android {
         applicationId = "com.yoga.bookkeeping"
         minSdk = 37
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 4
+        versionName = "1.1.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -48,6 +48,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.kotlinx.coroutines.android)
+    // Bundled Chinese OCR model: recognition stays on-device and adds no network permission.
+    implementation(libs.mlkit.text.recognition.chinese)
     implementation(libs.zip4j)
     implementation(libs.androidx.biometric)
     testImplementation(libs.junit)

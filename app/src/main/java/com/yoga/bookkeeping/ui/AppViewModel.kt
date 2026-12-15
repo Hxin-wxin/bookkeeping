@@ -2,11 +2,14 @@ package com.yoga.bookkeeping.ui
 
 import android.app.Application
 import android.net.Uri
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.yoga.bookkeeping.BookkeepingApplication
 import com.yoga.bookkeeping.backup.BackupCodec
 import com.yoga.bookkeeping.backup.BackupPreview
+import com.yoga.bookkeeping.capture.OnDeviceScreenshotRecognizer
+import com.yoga.bookkeeping.capture.PaymentEvidenceParser
 import com.yoga.bookkeeping.domain.Category
 import com.yoga.bookkeeping.domain.CategoryKind
 import com.yoga.bookkeeping.domain.Channel
@@ -16,9 +19,11 @@ import com.yoga.bookkeeping.domain.EntrySource
 import com.yoga.bookkeeping.domain.EntryStatus
 import com.yoga.bookkeeping.domain.EntryType
 import com.yoga.bookkeeping.domain.EntryView
+import com.yoga.bookkeeping.domain.EvidenceKind
 import com.yoga.bookkeeping.domain.ImportSummary
 import com.yoga.bookkeeping.domain.LedgerEntry
 import com.yoga.bookkeeping.domain.MonthlyBudgetOverride
+import com.yoga.bookkeeping.domain.TransactionEvidence
 import com.yoga.bookkeeping.importer.BillCsvParser
 import com.yoga.bookkeeping.importer.BillFileReader
 import com.yoga.bookkeeping.importer.BillImportPreview
@@ -65,6 +70,7 @@ data class RestoreConfirmation(
 data class UiState(
     val busy: Boolean = true,
     val entries: List<EntryView> = emptyList(),
+    val evidence: List<TransactionEvidence> = emptyList(),
     val channels: List<Channel> = emptyList(),
     val categories: List<Category> = emptyList(),
     val rules: List<ClassificationRule> = emptyList(),
@@ -109,20 +115,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true)
             runCatching {
-                withContext(Dispatchers.IO) {
-                    Snapshot(
-                        entries = repository.allEntryViews(),
-                        channels = repository.channels(),
-                        categories = repository.categories(),
-                        rules = repository.rules(),
-                        imports = repository.imports(),
-                        safetySnapshots = repository.safetySnapshots().map {
-                            SafetySnapshotInfo(it.absolutePath, it.lastModified())
-                        },
-                        budgetPlans = repository.budgetPlans(),
-                        budgetOverrides = repository.budgetOverrides(),
-                    )
-                }
+                withContext(Dispatchers.IO) { loadSnapshot() }
             }.onSuccess { applySnapshot(it) }
                 .onFailure { showError("读取账本失败", it) }
             _state.value = _state.value.copy(busy = false)
@@ -151,7 +144,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _state.value = _state.value.copy(duplicateDraft = draft, similarEntries = similar)
                 return@launch
             }
-            perform("保存账目失败") {
+            perform("保存账目失败", successMessage = "已保存") {
                 val suggestedCategory = if (draft.type == EntryType.EXPENSE && draft.categoryId == null) {
                     repository.suggestCategory(draft.merchant)?.id
                 } else null
@@ -172,14 +165,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     ),
                 )
             }
-            _state.value = _state.value.copy(message = "已保存")
         }
     }
 
     fun useExistingForDuplicate() {
         val draft = _state.value.duplicateDraft ?: return
         val existing = _state.value.similarEntries.firstOrNull() ?: return
-        perform("合并手工记录失败") {
+        _state.value = _state.value.copy(duplicateDraft = null, similarEntries = emptyList())
+        perform("合并手工记录失败", successMessage = "已确认为同一笔，并保留原通知来源") {
             repository.completeUsingExistingDraft(
                 existing.entry.id,
                 LedgerEntry(
@@ -195,11 +188,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 ),
             )
         }
-        _state.value = _state.value.copy(
-            duplicateDraft = null,
-            similarEntries = emptyList(),
-            message = "已确认为同一笔，并保留原通知来源",
-        )
     }
 
     fun saveAsSeparate() {
@@ -214,6 +202,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun confirmEntry(id: Long, categoryId: Long?) {
         perform("确认账目失败") { repository.confirmEntry(id, categoryId) }
+    }
+
+    fun captureSharedText(text: String) {
+        perform("识别付款详情失败") {
+            val parsed = PaymentEvidenceParser.parse(text, System.currentTimeMillis())
+            val result = repository.insertCapturedEvidence(parsed, EvidenceKind.SHARED_TEXT)
+            _state.value = _state.value.copy(message = captureMessage(result.duplicate, result.withdrawn))
+        }
+    }
+
+    fun captureScreenshot(uri: Uri) {
+        perform("识别付款截图失败") {
+            val text = OnDeviceScreenshotRecognizer.recognize(app, uri)
+            val parsed = PaymentEvidenceParser.parse(text, System.currentTimeMillis())
+            val result = repository.insertCapturedEvidence(parsed, EvidenceKind.SCREENSHOT)
+            _state.value = _state.value.copy(message = captureMessage(result.duplicate, result.withdrawn))
+        }
+    }
+
+    private fun captureMessage(duplicate: Boolean, withdrawn: Boolean): String = when {
+        duplicate -> "这条付款详情已经记录过，没有重复生成账目"
+        withdrawn -> "付款详情显示交易未完成或已关闭；已留证，没有生成待入账记录"
+        else -> "已在本机识别为待确认记录；原始图片没有保存"
+    }
+
+    fun adoptOfficialEvidence(evidenceId: Long) {
+        perform("采用官方账单失败", successMessage = "已采用官方账单证据并重新计算账本") {
+            repository.resolveEvidenceWithOfficial(evidenceId)
+        }
+    }
+
+    fun keepExistingEntry(evidenceId: Long) {
+        perform("保留原账目失败", successMessage = "已保留此前确认的账目") {
+            repository.keepExistingAgainstEvidence(evidenceId)
+        }
+    }
+
+    fun linkRefund(refundId: Long, expenseId: Long) {
+        perform("关联退款失败", successMessage = "退款已关联原支出并确认") {
+            repository.linkRefundAndConfirm(refundId, expenseId)
+        }
+    }
+
+    fun mergeEvidence(sourceId: Long, targetId: Long) {
+        perform("合并重复证据失败", successMessage = "已按你的选择合并证据；原记录退出待办") {
+            repository.mergeEvidenceInto(sourceId, targetId)
+        }
     }
 
     fun markTransfer(id: Long, targetChannelId: Long) {
@@ -344,14 +379,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun commitBillPreview() {
         val preview = _state.value.billPreview ?: return
-        perform("导入账单失败") {
+        perform(
+            prefix = "导入账单失败",
+            successMessage = "账单已导入；未确认更正的批次可在导入记录中整批撤销",
+            onSuccess = { _state.value = _state.value.copy(billPreview = null) },
+        ) {
             val id = repository.commitBillImport(preview)
             repository.imports().firstOrNull { it.id == id }
         }
-        _state.value = _state.value.copy(
-            billPreview = null,
-            message = "账单已导入；可在设置中的导入记录整批撤销",
-        )
     }
 
     fun dismissBillPreview() {
@@ -359,8 +394,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun undoImport(id: Long) {
-        perform("撤销导入失败") { repository.undoImport(id) }
-        _state.value = _state.value.copy(message = "该批次已撤销")
+        perform("撤销导入失败", successMessage = "该批次已撤销") { repository.undoImport(id) }
     }
 
     fun requestEncryptedBackup(password: String) {
@@ -421,7 +455,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }.onSuccess {
                 if (request.kind == ExportKind.ENCRYPTED_BACKUP) {
                     val now = System.currentTimeMillis()
-                    preferences.edit().putLong("last_backup_at", now).apply()
+                    preferences.edit { putLong("last_backup_at", now) }
                     _state.value = _state.value.copy(lastBackupAt = now, message = "完整备份已保存")
                 } else {
                     _state.value = _state.value.copy(message = "明文 CSV 已保存；请妥善保管")
@@ -471,7 +505,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun confirmRestore() {
         val confirmation = _state.value.restoreConfirmation ?: return
-        perform("恢复备份失败") {
+        perform(
+            prefix = "恢复备份失败",
+            successMessage = "备份已恢复；替换前账本已保存在本机安全快照中",
+            onSuccess = { _state.value = _state.value.copy(restoreConfirmation = null) },
+        ) {
             repository.createSafetySnapshot()
             repository.restoreBackupJson(confirmation.json)
             NightlyNotifier.sync(app)
@@ -487,10 +525,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 showDetailsOnLockScreen = NightlyNotifier.showDetailsOnLockScreen(app),
             )
         }
-        _state.value = _state.value.copy(
-            restoreConfirmation = null,
-            message = "备份已恢复；替换前账本已保存在本机安全快照中",
-        )
     }
 
     fun dismissRestore() {
@@ -498,15 +532,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setAppLock(enabled: Boolean) {
-        preferences.edit().putBoolean("app_lock_enabled", enabled).apply()
+        preferences.edit { putBoolean("app_lock_enabled", enabled) }
         _state.value = _state.value.copy(appLockEnabled = enabled)
     }
 
     fun setBackupReminder(enabled: Boolean, days: Int = _state.value.backupReminderDays) {
-        preferences.edit()
-            .putBoolean("backup_reminder_enabled", enabled)
-            .putInt("backup_reminder_days", days.coerceIn(1, 90))
-            .apply()
+        preferences.edit {
+            putBoolean("backup_reminder_enabled", enabled)
+            putInt("backup_reminder_days", days.coerceIn(1, 90))
+        }
         _state.value = _state.value.copy(
             backupReminderEnabled = enabled,
             backupReminderDays = days.coerceIn(1, 90),
@@ -551,20 +585,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearAllLedgerData() {
-        perform("清空账本失败") { repository.deleteAllData() }
-        preferences.edit().remove("last_backup_at").apply()
-        _state.value = _state.value.copy(
-            lastBackupAt = null,
-            message = "全部账目、规则、额度和导入记录已清空；分类、渠道和通知偏好保留",
-        )
+        perform(
+            prefix = "清空账本失败",
+            successMessage = "全部账目、证据、规则、额度和导入记录已清空；分类、渠道和通知偏好保留",
+            onSuccess = {
+                preferences.edit { remove("last_backup_at") }
+                _state.value = _state.value.copy(lastBackupAt = null)
+            },
+        ) {
+            repository.deleteAllData()
+        }
     }
 
     fun restoreLatestSafetySnapshot() {
         val snapshot = _state.value.safetySnapshots.firstOrNull() ?: return
-        perform("恢复本机安全快照失败") {
+        perform("恢复本机安全快照失败", successMessage = "已恢复最近的本机安全快照") {
             repository.restoreSafetySnapshot(java.io.File(snapshot.path))
         }
-        _state.value = _state.value.copy(message = "已恢复最近的本机安全快照")
     }
 
     fun clearMessage() {
@@ -574,34 +611,47 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun audit(entryId: Long): List<com.yoga.bookkeeping.domain.AuditRecord> =
         repository.auditFor(entryId)
 
-    private fun perform(prefix: String, block: suspend () -> Unit) {
+    private fun perform(
+        prefix: String,
+        successMessage: String? = null,
+        onSuccess: (() -> Unit)? = null,
+        block: suspend () -> Unit,
+    ) {
         viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, error = null)
+            _state.value = _state.value.copy(busy = true, error = null, message = null)
             runCatching {
-                withContext(Dispatchers.IO) { block() }
                 withContext(Dispatchers.IO) {
-                    Snapshot(
-                        entries = repository.allEntryViews(),
-                        channels = repository.channels(),
-                        categories = repository.categories(),
-                        rules = repository.rules(),
-                        imports = repository.imports(),
-                        safetySnapshots = repository.safetySnapshots().map {
-                            SafetySnapshotInfo(it.absolutePath, it.lastModified())
-                        },
-                        budgetPlans = repository.budgetPlans(),
-                        budgetOverrides = repository.budgetOverrides(),
-                    )
+                    block()
+                    loadSnapshot()
                 }
-            }.onSuccess { applySnapshot(it) }
+            }.onSuccess {
+                applySnapshot(it)
+                if (successMessage != null) _state.value = _state.value.copy(message = successMessage)
+                onSuccess?.invoke()
+            }
                 .onFailure { showError(prefix, it) }
             _state.value = _state.value.copy(busy = false)
         }
     }
 
+    private fun loadSnapshot() = Snapshot(
+        entries = repository.allEntryViews(),
+        evidence = repository.evidence(),
+        channels = repository.channels(),
+        categories = repository.categories(),
+        rules = repository.rules(),
+        imports = repository.imports(),
+        safetySnapshots = repository.safetySnapshots().map {
+            SafetySnapshotInfo(it.absolutePath, it.lastModified())
+        },
+        budgetPlans = repository.budgetPlans(),
+        budgetOverrides = repository.budgetOverrides(),
+    )
+
     private fun applySnapshot(snapshot: Snapshot) {
         _state.value = _state.value.copy(
             entries = snapshot.entries,
+            evidence = snapshot.evidence,
             channels = snapshot.channels,
             categories = snapshot.categories,
             rules = snapshot.rules,
@@ -635,6 +685,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private data class Snapshot(
         val entries: List<EntryView>,
+        val evidence: List<TransactionEvidence>,
         val channels: List<Channel>,
         val categories: List<Category>,
         val rules: List<ClassificationRule>,

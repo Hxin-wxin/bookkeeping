@@ -3,9 +3,13 @@ package com.yoga.bookkeeping
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yoga.bookkeeping.data.LedgerRepository
+import com.yoga.bookkeeping.capture.ParsedPaymentEvidence
 import com.yoga.bookkeeping.domain.EntrySource
 import com.yoga.bookkeeping.domain.EntryStatus
 import com.yoga.bookkeeping.domain.EntryType
+import com.yoga.bookkeeping.domain.EvidenceKind
+import com.yoga.bookkeeping.domain.EvidencePlatform
+import com.yoga.bookkeeping.domain.EvidenceState
 import com.yoga.bookkeeping.domain.LedgerEntry
 import com.yoga.bookkeeping.domain.LedgerMath
 import com.yoga.bookkeeping.importer.BillRecord
@@ -97,6 +101,157 @@ class LedgerRepositoryInstrumentedTest {
             assertTrue(repository.allEntryViews().all { it.entry.status == EntryStatus.VOID })
             assertEquals(0L, LedgerMath.summarize(repository.allEntryViews()).netExpenseCents)
             assertTrue(repository.imports().first { it.id == importId }.undone)
+        } finally {
+            repository.deleteAllData()
+        }
+    }
+
+    @Test
+    fun undoImportRemovesEvidenceAttachedToAnAlreadyConfirmedEntry() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = LedgerRepository(context)
+        repository.deleteAllData()
+        try {
+            val now = System.currentTimeMillis()
+            val entryId = repository.insertEntry(
+                LedgerEntry(
+                    type = EntryType.EXPENSE,
+                    status = EntryStatus.CONFIRMED,
+                    amountCents = 3_600,
+                    occurredAt = now,
+                    channelId = repository.channelByCode("ALIPAY")!!.id,
+                    merchant = "早餐店",
+                    source = EntrySource.MANUAL,
+                    sourceKey = "external:attach-400",
+                ),
+            )
+            val preview = repository.previewBill(
+                EntrySource.ALIPAY_BILL,
+                "已确认记录.csv",
+                listOf(bill(EntryType.EXPENSE, EntryStatus.CONFIRMED, 3_600, "早餐店", "attach-400", now)),
+            )
+            assertEquals(entryId, preview.items.single().duplicateOf)
+            val importId = repository.commitBillImport(preview)
+
+            assertEquals(1, repository.evidence().count { it.entryId == entryId })
+            repository.undoImport(importId)
+
+            val entry = repository.entryById(entryId)!!.entry
+            assertEquals(EntryStatus.CONFIRMED, entry.status)
+            assertEquals(EntrySource.MANUAL, entry.source)
+            assertTrue(repository.evidence().none { it.entryId == entryId })
+            assertTrue(repository.imports().first { it.id == importId }.undone)
+        } finally {
+            repository.deleteAllData()
+        }
+    }
+
+    @Test
+    fun explicitOrderNumberAttachesOfficialEvidenceToPendingCapture() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = LedgerRepository(context)
+        repository.deleteAllData()
+        try {
+            val now = System.currentTimeMillis()
+            val captured = repository.insertCapturedEvidence(
+                evidence("共享订单-100", 3_800, "早餐店", now),
+                EvidenceKind.SHARED_TEXT,
+            )
+            val entryId = captured.entryId!!
+            assertEquals(EntryStatus.PENDING, repository.entryById(entryId)!!.entry.status)
+
+            val preview = repository.previewBill(
+                EntrySource.ALIPAY_BILL,
+                "支付宝账单.csv",
+                listOf(bill(EntryType.EXPENSE, EntryStatus.CONFIRMED, 3_800, "早餐店", "共享订单-100", now)),
+            )
+            assertEquals(entryId, preview.items.single().duplicateOf)
+            val importId = repository.commitBillImport(preview)
+
+            assertEquals(EntryStatus.CONFIRMED, repository.entryById(entryId)!!.entry.status)
+            assertEquals(1, repository.allEntryViews().count { it.entry.status != EntryStatus.VOID })
+            assertEquals(2, repository.evidence().count { it.entryId == entryId })
+            val backup = repository.exportBackupJson()
+            repository.deleteAllData()
+            repository.restoreBackupJson(backup)
+            assertEquals(2, repository.evidence().count { it.entryId == entryId })
+            repository.undoImport(importId)
+            assertEquals(EntryStatus.PENDING, repository.entryById(entryId)!!.entry.status)
+            assertEquals(1, repository.evidence().count { it.entryId == entryId })
+        } finally {
+            repository.deleteAllData()
+        }
+    }
+
+    @Test
+    fun officialConflictPausesConfirmedEntryUntilUserChooses() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = LedgerRepository(context)
+        repository.deleteAllData()
+        try {
+            val now = System.currentTimeMillis()
+            val entryId = repository.insertCapturedEvidence(
+                evidence("共享订单-200", 5_800, "商店", now),
+                EvidenceKind.SCREENSHOT,
+            ).entryId!!
+            repository.confirmEntry(entryId)
+            val preview = repository.previewBill(
+                EntrySource.ALIPAY_BILL,
+                "支付宝账单.csv",
+                listOf(bill(EntryType.EXPENSE, EntryStatus.CONFIRMED, 8_500, "商店", "共享订单-200", now)),
+            )
+            assertEquals(entryId, preview.items.single().conflictWith)
+            repository.commitBillImport(preview)
+
+            assertEquals(EntryStatus.PENDING, repository.entryById(entryId)!!.entry.status)
+            assertEquals(0L, LedgerMath.summarize(repository.allEntryViews()).netExpenseCents)
+            val conflict = repository.evidence().single { it.state == EvidenceState.CONFLICT }
+            repository.keepExistingAgainstEvidence(conflict.id)
+
+            assertEquals(EntryStatus.CONFIRMED, repository.entryById(entryId)!!.entry.status)
+            assertEquals(5_800L, repository.entryById(entryId)!!.entry.amountCents)
+            assertEquals(5_800L, LedgerMath.summarize(repository.allEntryViews()).netExpenseCents)
+        } finally {
+            repository.deleteAllData()
+        }
+    }
+
+    @Test
+    fun similarBillIsSuggestedButOnlyMergedByExplicitUserChoice() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = LedgerRepository(context)
+        repository.deleteAllData()
+        try {
+            val now = System.currentTimeMillis()
+            val capturedId = repository.insertCapturedEvidence(
+                evidence(null, 4_200, "咖啡店", now),
+                EvidenceKind.SCREENSHOT,
+            ).entryId!!
+            val preview = repository.previewBill(
+                EntrySource.ALIPAY_BILL,
+                "支付宝账单.csv",
+                listOf(bill(EntryType.EXPENSE, EntryStatus.CONFIRMED, 4_200, "咖啡店", "账单-300", now + 30_000)),
+            )
+            assertNull(preview.items.single().duplicateOf)
+            assertEquals(capturedId, preview.items.single().suggestedEntryId)
+            val importId = repository.commitBillImport(preview)
+
+            val official = repository.allEntryViews().single {
+                it.entry.status == EntryStatus.CONFIRMED && it.entry.source == EntrySource.ALIPAY_BILL
+            }.entry
+            assertEquals(EntryStatus.PENDING, repository.entryById(capturedId)!!.entry.status)
+            repository.mergeEvidenceInto(capturedId, official.id)
+
+            assertEquals(EntryStatus.VOID, repository.entryById(capturedId)!!.entry.status)
+            assertEquals(2, repository.evidence().count { it.entryId == official.id })
+            assertEquals(4_200L, LedgerMath.summarize(repository.allEntryViews()).netExpenseCents)
+            var blockedUndo = false
+            try {
+                repository.undoImport(importId)
+            } catch (_: IllegalArgumentException) {
+                blockedUndo = true
+            }
+            assertTrue("合并后的证据不能被整批撤销破坏", blockedUndo)
         } finally {
             repository.deleteAllData()
         }
@@ -262,5 +417,23 @@ class LedgerRepositoryInstrumentedTest {
         rawType = type.label,
         rawStatus = "交易成功",
         reason = "测试",
+    )
+
+    private fun evidence(
+        orderId: String?,
+        amountCents: Long,
+        merchant: String,
+        occurredAt: Long,
+    ) = ParsedPaymentEvidence(
+        platform = EvidencePlatform.ALIPAY,
+        type = EntryType.EXPENSE,
+        amountCents = amountCents,
+        occurredAt = occurredAt,
+        timeEstimated = false,
+        merchant = merchant,
+        externalId = orderId,
+        contentHash = "TEST:${orderId.orEmpty()}:$amountCents:$occurredAt",
+        withdrawn = false,
+        reason = "测试证据",
     )
 }

@@ -10,7 +10,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import com.yoga.bookkeeping.BookkeepingApplication
 import com.yoga.bookkeeping.MainActivity
 import com.yoga.bookkeeping.R
@@ -116,16 +117,16 @@ object NightlyNotifier {
 
     fun setEnabled(context: Context, kind: NightlyKind, enabled: Boolean) {
         ensureChannels(context)
-        val prefs = preferences(context)
-        val editor = prefs.edit().putBoolean(enabledKey(kind), enabled)
-        if (enabled) {
-            val now = ZonedDateTime.now()
-            val target = scheduledTime(context, kind).on(now.toLocalDate(), now.zone)
-            val firstDate = if (now.isBefore(target)) now.toLocalDate() else now.toLocalDate().plusDays(1)
-            editor.putString(enabledFromKey(kind), firstDate.toString())
-            editor.remove(lastDeliveredKey(kind))
+        preferences(context).edit {
+            putBoolean(enabledKey(kind), enabled)
+            if (enabled) {
+                val now = ZonedDateTime.now()
+                val target = scheduledTime(context, kind).on(now.toLocalDate(), now.zone)
+                val firstDate = if (now.isBefore(target)) now.toLocalDate() else now.toLocalDate().plusDays(1)
+                putString(enabledFromKey(kind), firstDate.toString())
+                remove(lastDeliveredKey(kind))
+            }
         }
-        editor.apply()
         if (enabled) {
             schedule(context, kind)
         } else {
@@ -137,29 +138,29 @@ object NightlyNotifier {
     }
 
     fun setTime(context: Context, kind: NightlyKind, time: NightlyTime) {
-        val prefs = preferences(context)
         val hourKey = if (kind == NightlyKind.REMINDER) KEY_REMINDER_HOUR else KEY_SUMMARY_HOUR
         val minuteKey = if (kind == NightlyKind.REMINDER) KEY_REMINDER_MINUTE else KEY_SUMMARY_MINUTE
-        val editor = prefs.edit()
-            .putInt(hourKey, time.hour)
-            .putInt(minuteKey, time.minute)
-        if (isEnabled(context, kind)) {
-            val now = ZonedDateTime.now()
-            val today = now.toLocalDate()
-            val deliveredToday = deliveredDate(context, kind) == today
-            val futureToday = time.on(today, now.zone).isAfter(now)
-            val newEnabledFrom = if (futureToday && !deliveredToday) today else today.plusDays(1)
-            editor.putString(enabledFromKey(kind), newEnabledFrom.toString())
+        val enabled = isEnabled(context, kind)
+        preferences(context).edit {
+            putInt(hourKey, time.hour)
+            putInt(minuteKey, time.minute)
+            if (enabled) {
+                val now = ZonedDateTime.now()
+                val today = now.toLocalDate()
+                val deliveredToday = deliveredDate(context, kind) == today
+                val futureToday = time.on(today, now.zone).isAfter(now)
+                val newEnabledFrom = if (futureToday && !deliveredToday) today else today.plusDays(1)
+                putString(enabledFromKey(kind), newEnabledFrom.toString())
+            }
         }
-        editor.apply()
-        if (isEnabled(context, kind)) {
+        if (enabled) {
             cancelAlarm(context, kind)
             schedule(context, kind)
         }
     }
 
     fun setShowDetailsOnLockScreen(context: Context, enabled: Boolean) {
-        preferences(context).edit().putBoolean(KEY_DETAILS, enabled).apply()
+        preferences(context).edit { putBoolean(KEY_DETAILS, enabled) }
     }
 
     fun systemState(context: Context): NotificationSystemState {
@@ -276,7 +277,7 @@ object NightlyNotifier {
         )
         val intent = Intent(context, NightlyAlarmReceiver::class.java).apply {
             action = if (kind == NightlyKind.REMINDER) ACTION_REMINDER_DUE else ACTION_SUMMARY_DUE
-            data = Uri.parse("bookkeeping://nightly/${kind.name.lowercase()}")
+            data = "bookkeeping://nightly/${kind.name.lowercase()}".toUri()
             putExtra(EXTRA_KIND, kind.name)
             putExtra(EXTRA_DATE, next.toLocalDate().toString())
         }
@@ -299,7 +300,7 @@ object NightlyNotifier {
     private fun cancelAlarm(context: Context, kind: NightlyKind) {
         val intent = Intent(context, NightlyAlarmReceiver::class.java).apply {
             action = if (kind == NightlyKind.REMINDER) ACTION_REMINDER_DUE else ACTION_SUMMARY_DUE
-            data = Uri.parse("bookkeeping://nightly/${kind.name.lowercase()}")
+            data = "bookkeeping://nightly/${kind.name.lowercase()}".toUri()
         }
         val pending = PendingIntent.getBroadcast(
             context,
@@ -376,7 +377,7 @@ object NightlyNotifier {
     private fun markDelivered(context: Context, kind: NightlyKind, date: LocalDate) {
         val old = deliveredDate(context, kind)
         if (old == null || old < date) {
-            preferences(context).edit().putString(lastDeliveredKey(kind), date.toString()).apply()
+            preferences(context).edit { putString(lastDeliveredKey(kind), date.toString()) }
         }
     }
 

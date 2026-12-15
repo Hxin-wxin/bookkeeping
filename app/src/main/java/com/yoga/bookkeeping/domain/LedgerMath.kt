@@ -50,7 +50,10 @@ object LedgerMath {
             .toList()
 
         var income = 0L
+        var grossExpense = 0L
+        var linkedRefunds = 0L
         val categories = linkedMapOf<Long?, MutableCategory>()
+        val confirmedIds = relevant.mapTo(mutableSetOf()) { it.entry.id }
         for (view in relevant) {
             val entry = view.entry
             when (entry.type) {
@@ -64,9 +67,12 @@ object LedgerMath {
                         )
                     }
                     bucket.gross += entry.amountCents
+                    grossExpense += entry.amountCents
                     bucket.count++
                 }
                 EntryType.REFUND -> {
+                    // An unlinked refund must not silently reduce an unrelated purchase.
+                    if (entry.relatedEntryId !in confirmedIds) continue
                     val bucket = categories.getOrPut(view.topCategoryId) {
                         MutableCategory(
                             view.topCategoryId,
@@ -74,6 +80,7 @@ object LedgerMath {
                         )
                     }
                     bucket.refunds += entry.amountCents
+                    linkedRefunds += entry.amountCents
                     bucket.count++
                 }
             }
@@ -90,9 +97,13 @@ object LedgerMath {
                 )
             }
             .sortedWith(compareBy<CategoryTotal> { it.netExpenseCents < 0 }.thenByDescending { it.netExpenseCents })
-        val gross = relevant.filter { it.entry.type == EntryType.EXPENSE }.sumOf { it.entry.amountCents }
-        val refunds = relevant.filter { it.entry.type == EntryType.REFUND }.sumOf { it.entry.amountCents }
-        return SpendingSummary(gross - refunds, gross, refunds, income, totals)
+        return SpendingSummary(
+            netExpenseCents = grossExpense - linkedRefunds,
+            grossExpenseCents = grossExpense,
+            refundCents = linkedRefunds,
+            incomeCents = income,
+            categoryTotals = totals,
+        )
     }
 
     /**

@@ -29,6 +29,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -225,6 +226,10 @@ fun EntryEditorDialog(
     onMarkTransfer: (targetChannelId: Long) -> Unit,
     onVoid: () -> Unit,
     onRestore: () -> Unit,
+    onAdoptOfficial: (Long) -> Unit,
+    onKeepExisting: (Long) -> Unit,
+    onLinkRefund: (Long, Long) -> Unit,
+    onMergeEvidence: (Long, Long) -> Unit,
     onUpdate: (
         type: EntryType,
         amountCents: Long,
@@ -243,18 +248,53 @@ fun EntryEditorDialog(
     var type by remember { mutableStateOf(original.type) }
     var amount by remember { mutableStateOf(Money.plain(original.amountCents)) }
     var occurredText by remember { mutableStateOf(formatLocalDateTime(original.occurredAt)) }
-    var channelId by remember { mutableStateOf(original.channelId) }
+    var channelId by remember { mutableLongStateOf(original.channelId) }
     var categoryId by remember { mutableStateOf(original.categoryId) }
     var targetChannelId by remember { mutableStateOf(original.transferTargetChannelId) }
     var merchant by remember { mutableStateOf(original.merchant) }
     var note by remember { mutableStateOf(original.note) }
     var status by remember { mutableStateOf(original.status) }
     var rememberRule by remember { mutableStateOf(false) }
+    var linkedExpenseId by remember { mutableStateOf(original.relatedEntryId) }
+    var mergeTargetId by remember { mutableStateOf<Long?>(null) }
     var showAudit by remember { mutableStateOf(false) }
     val channels = state.channels.filter { it.active || it.id == channelId || it.id == targetChannelId }
     val kind = categoryKindFor(type)
     val recentCategories = recentCategoryIds(state.entries, state.categories, kind)
     val audit = remember(showAudit) { if (showAudit) loadAudit(original.id) else emptyList() }
+    val entryEvidence = state.evidence.filter { it.entryId == original.id }
+    val mergeCandidates = state.entries.filter { candidate ->
+        val other = candidate.entry
+        val otherEvidence = state.evidence.filter { it.entryId == other.id }
+        val platforms = (entryEvidence + otherEvidence)
+            .filter { it.state != com.yoga.bookkeeping.domain.EvidenceState.WITHDRAWN }
+            .map { it.platform }
+            .toSet()
+        other.id != original.id &&
+            other.status != EntryStatus.VOID &&
+            other.channelId == original.channelId &&
+            other.type == original.type &&
+            other.amountCents == original.amountCents &&
+            kotlin.math.abs(other.occurredAt - original.occurredAt) <= 24L * 60 * 60 * 1000 &&
+            entryEvidence.any { it.state != com.yoga.bookkeeping.domain.EvidenceState.WITHDRAWN } &&
+            otherEvidence.any { it.state != com.yoga.bookkeeping.domain.EvidenceState.WITHDRAWN } &&
+            platforms.size == 1
+    }
+    val conflicts = entryEvidence.filter { it.state == com.yoga.bookkeeping.domain.EvidenceState.CONFLICT }
+    val refundCandidates = state.entries.filter {
+        val candidate = it.entry
+        candidate.status == EntryStatus.CONFIRMED &&
+            candidate.type == EntryType.EXPENSE &&
+            candidate.channelId == original.channelId &&
+            candidate.occurredAt <= original.occurredAt &&
+            original.occurredAt - candidate.occurredAt <= 90L * 24 * 60 * 60 * 1000 &&
+            state.entries.filter {
+                val refund = it.entry
+                refund.type == EntryType.REFUND &&
+                    refund.status == EntryStatus.CONFIRMED &&
+                    refund.relatedEntryId == candidate.id
+            }.sumOf { it.entry.amountCents } + original.amountCents <= candidate.amountCents
+    }
 
     FullScreenDialog(onDismiss) {
         Column(Modifier.fillMaxSize()) {
@@ -292,21 +332,95 @@ fun EntryEditorDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (original.status == EntryStatus.PENDING) {
+                if (conflicts.isNotEmpty()) {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("官方账单与此前确认冲突", fontWeight = FontWeight.Bold)
+                                Text("这条记录已暂停参与统计。请比较两边证据；系统不会静默覆盖你确认过的内容。")
+                                conflicts.forEach { evidence ->
+                                    Text(
+                                        "${evidence.platform.label}：${evidence.observedType.label} " +
+                                            "${Money.format(evidence.amountCents)}，${evidence.observedStatus.label}。" +
+                                            evidence.conflictReason,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = { onAdoptOfficial(evidence.id); onDismiss() },
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text("采用官方账单") }
+                                        OutlinedButton(
+                                            onClick = { onKeepExisting(evidence.id); onDismiss() },
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text("保留原确认") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (original.status == EntryStatus.PENDING && conflicts.isEmpty()) {
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
+                                enabled = original.type != EntryType.REFUND,
                                 onClick = {
                                     val selected = categoryId ?: repositorySuggestion(state, merchant, kind)
                                     onConfirm(selected)
                                     onDismiss()
                                 },
                                 modifier = Modifier.weight(1f),
-                            ) { Text("确认入账") }
+                            ) { Text(if (original.type == EntryType.REFUND) "退款须先关联" else "确认入账") }
                             FilledTonalButton(
                                 onClick = { onVoid(); onDismiss() },
                                 modifier = Modifier.weight(1f),
                             ) { Text("不是支出/作废") }
+                        }
+                    }
+                }
+                if (original.status != EntryStatus.VOID && mergeCandidates.isNotEmpty()) {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("可能重复的其他记录", fontWeight = FontWeight.Bold)
+                                Text(
+                                    "这里只按同渠道、同类型、同金额和相近时间提示，系统没有自动合并。只有你选定后才会把证据并到对方记录，并让当前记录退出。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                DropdownSelector(
+                                    "把当前记录的证据合并到",
+                                    mergeTargetId,
+                                    mergeCandidates.map {
+                                        it.entry.id to "#${it.entry.id} · ${it.entry.status.label} · " +
+                                            "${it.entry.source.label} · ${formatFullDateTime(it.entry.occurredAt)}"
+                                    },
+                                    { mergeTargetId = it },
+                                    Modifier.fillMaxWidth(),
+                                )
+                                Button(
+                                    enabled = mergeTargetId != null,
+                                    onClick = {
+                                        onMergeEvidence(original.id, mergeTargetId ?: return@Button)
+                                        onDismiss()
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("由我确认：这是同一笔并合并证据") }
+                            }
                         }
                     }
                 }
@@ -391,7 +505,45 @@ fun EntryEditorDialog(
                             .map { it to it.label },
                         { status = it },
                         Modifier.fillMaxWidth(),
+                        enabled = conflicts.isEmpty(),
                     )
+                }
+                if (original.type == EntryType.REFUND && original.status == EntryStatus.PENDING) {
+                    item {
+                        Text("退款关联", style = MaterialTheme.typography.titleMedium)
+                    }
+                    if (refundCandidates.isEmpty()) {
+                        item {
+                            Text(
+                                "没有找到同一渠道、90 天内且不晚于退款的已确认支出。未关联的退款不会冲减任何消费。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        item {
+                            DropdownSelector(
+                                "原支出（只按你的选择关联）",
+                                linkedExpenseId,
+                                refundCandidates.map {
+                                    it.entry.id to "${formatFullDateTime(it.entry.occurredAt)} · " +
+                                        "${Money.format(it.entry.amountCents)} · ${it.entry.merchant}"
+                                },
+                                { linkedExpenseId = it },
+                                Modifier.fillMaxWidth(),
+                            )
+                        }
+                        item {
+                            Button(
+                                enabled = linkedExpenseId != null,
+                                onClick = {
+                                    onLinkRefund(original.id, linkedExpenseId ?: return@Button)
+                                    onDismiss()
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("关联这笔原支出并确认退款") }
+                        }
+                    }
                 }
                 if (type == EntryType.EXPENSE && categoryId != null && merchant.isNotBlank()) {
                     item {
@@ -421,6 +573,32 @@ fun EntryEditorDialog(
                             enabled = original.status == EntryStatus.VOID,
                             modifier = Modifier.weight(1f),
                         ) { Text("恢复") }
+                    }
+                }
+                if (entryEvidence.isNotEmpty()) {
+                    item {
+                        Text("关联证据（${entryEvidence.size} 份）", style = MaterialTheme.typography.titleMedium)
+                        Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+                            Column(
+                                Modifier.padding(12.dp).fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                entryEvidence.forEach { evidence ->
+                                    Text(
+                                        "${evidence.platform.label}${evidence.kind.label} · " +
+                                            "${evidence.observedType.label} ${Money.format(evidence.amountCents)} · " +
+                                            evidence.state.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Text(
+                                        formatFullDateTime(evidence.occurredAt) +
+                                            if (evidence.merchant.isNotBlank()) " · ${evidence.merchant}" else "",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 if (original.originalEvidence.isNotBlank()) {

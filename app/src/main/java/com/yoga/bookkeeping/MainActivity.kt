@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import androidx.core.net.toUri
 import android.provider.Settings
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -45,6 +46,8 @@ class MainActivity : FragmentActivity() {
     private var notificationAccessGranted by mutableStateOf(false)
     private var notificationSystemState by mutableStateOf(NotificationSystemState())
     private var notificationRoute by mutableStateOf<NotificationRoute?>(null)
+    private var pendingSharedText by mutableStateOf<String?>(null)
+    private var pendingSharedImage by mutableStateOf<Uri?>(null)
     private var backgroundAt: Long? = null
     private var suppressNextLock = false
     private var appLockEnabled = false
@@ -62,6 +65,7 @@ class MainActivity : FragmentActivity() {
         appLockEnabled = prefs.getBoolean("app_lock_enabled", false)
         locked = appLockEnabled
         viewModel = ViewModelProvider(this)[AppViewModel::class.java]
+        receiveSharedEvidence(intent)
 
         setContent {
             BookkeepingTheme {
@@ -97,6 +101,14 @@ class MainActivity : FragmentActivity() {
                         onBeforeExternalActivity = { suppressNextLock = true },
                     )
                 }
+                LaunchedEffect(locked, pendingSharedText, pendingSharedImage) {
+                    if (!locked) {
+                        pendingSharedImage?.let(viewModel::captureScreenshot)
+                        pendingSharedImage = null
+                        pendingSharedText?.let(viewModel::captureSharedText)
+                        pendingSharedText = null
+                    }
+                }
             }
         }
     }
@@ -119,6 +131,7 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleNotificationIntent(intent)
+        receiveSharedEvidence(intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -166,7 +179,7 @@ class MainActivity : FragmentActivity() {
         startActivity(
             Intent(
                 Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                Uri.parse("package:$packageName"),
+                "package:$packageName".toUri(),
             ),
         )
     }
@@ -181,6 +194,27 @@ class MainActivity : FragmentActivity() {
             else -> return
         }
         notificationRoute = NotificationRoute(kind, date)
+    }
+
+    private fun receiveSharedEvidence(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val mimeType = intent.type.orEmpty()
+        if (mimeType.startsWith("image/")) {
+            val clipCount = intent.clipData?.itemCount ?: 0
+            if (clipCount > 1) {
+                viewModel.showMessage("一次只能识别一张付款截图；多笔账单请使用官方账单文件")
+                intent.action = null
+                return
+            }
+            val shared = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            if (shared != null) pendingSharedImage = shared
+            else viewModel.showMessage("没有收到可读取的付款截图")
+        } else {
+            val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+            if (text.isNotBlank()) pendingSharedText = text
+            else viewModel.showMessage("没有收到可识别的付款文字详情")
+        }
+        intent.action = null
     }
 
     override fun onStop() {

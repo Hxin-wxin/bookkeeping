@@ -163,10 +163,24 @@ object BillCsvParser {
             )
             transfer -> Classified(EntryType.TRANSFER, EntryStatus.PENDING, true, "可能是渠道间转账，需要你判断")
             redPacket -> Classified(EntryType.EXPENSE, EntryStatus.PENDING, true, "红包用途不明确，需要你判断")
-            normalizedDirection.contains("支出") && amountCents > 0 ->
+            normalizedDirection.contains("支出") && amountCents > 0 && !orderId.isNullOrBlank() ->
                 Classified(EntryType.EXPENSE, EntryStatus.CONFIRMED, true, "官方账单中明确的支出")
-            normalizedDirection.contains("收入") && amountCents > 0 ->
+            normalizedDirection.contains("收入") && amountCents > 0 && !orderId.isNullOrBlank() ->
                 Classified(EntryType.INCOME, EntryStatus.CONFIRMED, true, "官方账单中明确的收入")
+            normalizedDirection.contains("支出") ->
+                Classified(
+                    EntryType.EXPENSE,
+                    EntryStatus.PENDING,
+                    true,
+                    "官方账单方向明确，但缺少可用于自动确认的交易单号",
+                )
+            normalizedDirection.contains("收入") ->
+                Classified(
+                    EntryType.INCOME,
+                    EntryStatus.PENDING,
+                    true,
+                    "官方账单方向明确，但缺少可用于自动确认的交易单号",
+                )
             else -> Classified(EntryType.EXPENSE, EntryStatus.PENDING, true, "收支方向不明确，需要你判断")
         }
         return BillRecord(

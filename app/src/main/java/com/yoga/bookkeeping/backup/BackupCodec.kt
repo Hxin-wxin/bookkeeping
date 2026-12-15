@@ -3,7 +3,6 @@ package com.yoga.bookkeeping.backup
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
-import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -79,9 +78,6 @@ object BackupCodec {
     fun sha256(bytes: ByteArray): String =
         java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it) }
-
-    @Suppress("unused")
-    private fun base64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
 
     private fun deriveKey(password: CharArray, salt: ByteArray): ByteArray {
         val spec = PBEKeySpec(password, salt, iterations, 256)

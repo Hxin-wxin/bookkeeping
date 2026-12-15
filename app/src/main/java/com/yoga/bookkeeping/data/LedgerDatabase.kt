@@ -67,6 +67,7 @@ class LedgerDatabase private constructor(context: Context) :
         db.execSQL("CREATE UNIQUE INDEX idx_entries_source_key ON entries(source_key) WHERE source_key IS NOT NULL")
         db.execSQL("CREATE INDEX idx_entries_occurred_at ON entries(occurred_at DESC)")
         db.execSQL("CREATE INDEX idx_entries_status ON entries(status)")
+        createEntryLookupIndexes(db)
         db.execSQL(
             """
             CREATE TABLE rules(
@@ -117,13 +118,54 @@ class LedgerDatabase private constructor(context: Context) :
             )
             """.trimIndent(),
         )
+        createEvidenceTables(db)
         createBudgetTables(db)
         seedDefaults(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) LedgerDataMigrations.apply(db)
         if (oldVersion < 3) createBudgetTables(db)
+        if (oldVersion < 4) createEvidenceTables(db)
+        if (oldVersion < 2) LedgerDataMigrations.apply(db)
+        if (oldVersion < 5) createEntryLookupIndexes(db)
+    }
+
+    private fun createEntryLookupIndexes(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_entries_similarity " +
+                "ON entries(channel_id, amount_cents, occurred_at)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_entries_related ON entries(related_entry_id)",
+        )
+    }
+
+    private fun createEvidenceTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS evidence(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                entry_id INTEGER,
+                platform TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                external_id TEXT,
+                content_hash TEXT NOT NULL UNIQUE,
+                observed_type TEXT NOT NULL,
+                observed_status TEXT NOT NULL,
+                amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+                occurred_at INTEGER NOT NULL,
+                merchant TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL,
+                conflict_reason TEXT NOT NULL DEFAULT '',
+                import_id INTEGER,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_evidence_entry ON evidence(entry_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_evidence_external ON evidence(platform, external_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_evidence_import ON evidence(import_id)")
+        LedgerDataMigrations.backfillLegacyEvidence(db)
     }
 
     private fun createBudgetTables(db: SQLiteDatabase) {
@@ -225,7 +267,7 @@ class LedgerDatabase private constructor(context: Context) :
 
     companion object {
         const val DATABASE_NAME = "ledger.db"
-        const val DATABASE_VERSION = 3
+        const val DATABASE_VERSION = 5
 
         @Volatile
         private var instance: LedgerDatabase? = null

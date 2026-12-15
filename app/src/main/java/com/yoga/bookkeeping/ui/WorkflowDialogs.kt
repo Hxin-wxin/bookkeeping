@@ -118,6 +118,7 @@ fun BillPreviewDialog(
 ) {
     val included = preview.items.count { it.included }
     val duplicates = preview.items.count { it.included && it.duplicateOf != null }
+    val conflicts = preview.items.count { it.included && it.conflictWith != null }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             Modifier.fillMaxWidth().padding(12.dp).heightIn(max = 820.dp),
@@ -126,7 +127,7 @@ fun BillPreviewDialog(
             Column(Modifier.padding(16.dp)) {
                 Text("导入预览 · ${preview.source.label}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(preview.filename, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("解析 ${preview.items.size} 条 · 将处理 $included 条 · 其中可靠匹配 $duplicates 条")
+                Text("解析 ${preview.items.size} 条 · 将处理 $included 条 · 明确单号匹配 $duplicates 条 · 冲突 $conflicts 条")
                 preview.warnings.forEach {
                     Text("• $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
                 }
@@ -151,8 +152,9 @@ fun BillPreviewDialog(
                                     }
                                     Text("${formatDateTime(record.occurredAt)} · ${record.merchant} · ${record.channelCode}")
                                     Text("${record.rawType} / ${record.rawStatus}", style = MaterialTheme.typography.bodySmall)
-                                    if (item.duplicateOf != null) Text("可靠匹配到已有记录 #${item.duplicateOf}，将合并并保留证据", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-                                    if (item.relatedExpenseId != null) Text("将关联原支出 #${item.relatedExpenseId}", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                                    if (item.conflictWith != null) Text("与已确认记录 #${item.conflictWith} 冲突：导入后暂停统计，等待你决定", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                    else if (item.duplicateOf != null) Text("明确单号匹配已有记录 #${item.duplicateOf}，只补充证据", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                                    if (item.suggestedEntryId != null) Text("相似记录 #${item.suggestedEntryId} 仅供参考，不会自动合并（将新建一条）", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
                                     Text(record.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }

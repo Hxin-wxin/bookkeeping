@@ -4,22 +4,31 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import androidx.core.content.edit
+import androidx.core.database.sqlite.transaction
 import com.yoga.bookkeeping.backup.BackupTables
+import com.yoga.bookkeeping.capture.ParsedPaymentEvidence
 import com.yoga.bookkeeping.domain.AuditRecord
 import com.yoga.bookkeeping.domain.BudgetPlan
 import com.yoga.bookkeeping.domain.Budgets
 import com.yoga.bookkeeping.domain.Category
 import com.yoga.bookkeeping.domain.CategoryKind
+import com.yoga.bookkeeping.domain.CaptureEvidenceResult
 import com.yoga.bookkeeping.domain.Channel
 import com.yoga.bookkeeping.domain.ClassificationRule
 import com.yoga.bookkeeping.domain.EntrySource
 import com.yoga.bookkeeping.domain.EntryStatus
 import com.yoga.bookkeeping.domain.EntryType
 import com.yoga.bookkeeping.domain.EntryView
+import com.yoga.bookkeeping.domain.EvidenceKind
+import com.yoga.bookkeeping.domain.EvidencePlatform
+import com.yoga.bookkeeping.domain.EvidenceState
 import com.yoga.bookkeeping.domain.ImportSummary
 import com.yoga.bookkeeping.domain.LedgerEntry
 import com.yoga.bookkeeping.domain.MonthBudget
 import com.yoga.bookkeeping.domain.MonthlyBudgetOverride
+import com.yoga.bookkeeping.domain.Money
+import com.yoga.bookkeeping.domain.TransactionEvidence
 import com.yoga.bookkeeping.importer.BillImportPreview
 import com.yoga.bookkeeping.importer.BillPreviewItem
 import com.yoga.bookkeeping.importer.BillRecord
@@ -49,15 +58,11 @@ class LedgerRepository(context: Context) {
             null,
             "effective_month",
         ).use { cursor ->
-            buildList {
-                while (cursor.moveToNext()) {
-                    add(
-                        BudgetPlan(
-                            effectiveMonth = cursor.string("effective_month"),
-                            amountCents = cursor.nullableLong("amount_cents"),
-                        ),
-                    )
-                }
+            cursor.collectRows { cursor ->
+                BudgetPlan(
+                    effectiveMonth = cursor.string("effective_month"),
+                    amountCents = cursor.nullableLong("amount_cents"),
+                )
             }
         }
 
@@ -71,15 +76,11 @@ class LedgerRepository(context: Context) {
             null,
             "month",
         ).use { cursor ->
-            buildList {
-                while (cursor.moveToNext()) {
-                    add(
-                        MonthlyBudgetOverride(
-                            month = cursor.string("month"),
-                            amountCents = cursor.long("amount_cents"),
-                        ),
-                    )
-                }
+            cursor.collectRows { cursor ->
+                MonthlyBudgetOverride(
+                    month = cursor.string("month"),
+                    amountCents = cursor.long("amount_cents"),
+                )
             }
         }
 
@@ -122,9 +123,7 @@ class LedgerRepository(context: Context) {
 
     fun channels(): List<Channel> =
         db.query("channels", null, null, null, null, null, "sort_order, id").use { cursor ->
-            buildList {
-                while (cursor.moveToNext()) add(cursor.toChannel())
-            }
+            cursor.collectRows { it.toChannel() }
         }
 
     fun channelByCode(code: String): Channel? =
@@ -158,9 +157,7 @@ class LedgerRepository(context: Context) {
 
     fun categories(): List<Category> =
         db.query("categories", null, null, null, null, null, "kind, sort_order, id").use { cursor ->
-            buildList {
-                while (cursor.moveToNext()) add(cursor.toCategory())
-            }
+            cursor.collectRows { it.toCategory() }
         }
 
     fun addCategory(name: String, kind: CategoryKind, parentId: Long?): Long {
@@ -196,9 +193,20 @@ class LedgerRepository(context: Context) {
         )
     }
 
-    fun allEntryViews(): List<EntryView> =
+    fun allEntryViews(): List<EntryView> = entryViews()
+
+    fun entryById(id: Long): EntryView? =
+        entryViews(selection = "e.id = ?", selectionArgs = arrayOf(id.toString()), limit = 1).firstOrNull()
+
+    private fun entryViews(
+        selection: String? = null,
+        selectionArgs: Array<String>? = null,
+        limit: Int? = null,
+    ): List<EntryView> =
         db.rawQuery(
-            """
+            buildString {
+                append(
+                    """
             SELECT e.*, c.name AS channel_name, tc.name AS target_channel_name,
                    cat.name AS category_name, pcat.name AS parent_category_name,
                    COALESCE(cat.parent_id, cat.id) AS top_category_id
@@ -207,28 +215,25 @@ class LedgerRepository(context: Context) {
             LEFT JOIN channels tc ON tc.id = e.transfer_target_channel_id
             LEFT JOIN categories cat ON cat.id = e.category_id
             LEFT JOIN categories pcat ON pcat.id = cat.parent_id
-            ORDER BY e.occurred_at DESC, e.id DESC
-            """.trimIndent(),
-            null,
+                    """.trimIndent(),
+                )
+                if (selection != null) append("\nWHERE ").append(selection)
+                append("\nORDER BY e.occurred_at DESC, e.id DESC")
+                if (limit != null) append("\nLIMIT ").append(limit)
+            },
+            selectionArgs,
         ).use { cursor ->
-            buildList {
-                while (cursor.moveToNext()) {
-                    add(
-                        EntryView(
-                            entry = cursor.toEntry(),
-                            channelName = cursor.string("channel_name"),
-                            targetChannelName = cursor.nullableString("target_channel_name"),
-                            categoryName = cursor.nullableString("category_name"),
-                            parentCategoryName = cursor.nullableString("parent_category_name"),
-                            topCategoryId = cursor.nullableLong("top_category_id"),
-                        ),
-                    )
-                }
+            cursor.collectRows { cursor ->
+                EntryView(
+                    entry = cursor.toEntry(),
+                    channelName = cursor.string("channel_name"),
+                    targetChannelName = cursor.nullableString("target_channel_name"),
+                    categoryName = cursor.nullableString("category_name"),
+                    parentCategoryName = cursor.nullableString("parent_category_name"),
+                    topCategoryId = cursor.nullableLong("top_category_id"),
+                )
             }
         }
-
-    fun entryById(id: Long): EntryView? =
-        allEntryViews().firstOrNull { it.entry.id == id }
 
     fun insertEntry(entry: LedgerEntry): Long {
         require(entry.amountCents > 0) { "金额必须大于零" }
@@ -244,13 +249,120 @@ class LedgerRepository(context: Context) {
     }
 
     fun insertNotificationCandidate(entry: LedgerEntry): Long? {
-        if (entry.sourceKey != null && db.rawQuery(
-                "SELECT id FROM entries WHERE source_key = ? LIMIT 1",
-                arrayOf(entry.sourceKey),
+        val evidenceHash = "NOTICE:${entry.sourceKey ?: return null}"
+        if (db.rawQuery(
+                "SELECT id FROM evidence WHERE content_hash = ? LIMIT 1",
+                arrayOf(evidenceHash),
             ).use { it.moveToFirst() }
         ) return null
-        val suggested = suggestCategory(entry.merchant)?.id
-        return runCatching { insertEntry(entry.copy(categoryId = entry.categoryId ?: suggested)) }.getOrNull()
+        return db.transaction {
+            val suggested = suggestCategory(entry.merchant)?.id
+            val id = runCatching { insertEntry(entry.copy(categoryId = entry.categoryId ?: suggested)) }
+                .getOrNull() ?: return@transaction null
+            insertEvidence(
+                TransactionEvidence(
+                    entryId = id,
+                    platform = if (entry.source == EntrySource.WECHAT_NOTIFICATION) {
+                        EvidencePlatform.WECHAT
+                    } else {
+                        EvidencePlatform.ALIPAY
+                    },
+                    kind = EvidenceKind.NOTIFICATION,
+                    contentHash = evidenceHash,
+                    observedType = entry.type,
+                    observedStatus = EntryStatus.PENDING,
+                    amountCents = entry.amountCents,
+                    occurredAt = entry.occurredAt,
+                    merchant = entry.merchant,
+                ),
+            )
+            id
+        }
+    }
+
+    fun evidence(): List<TransactionEvidence> =
+        db.query("evidence", null, null, null, null, null, "created_at DESC, id DESC").use { cursor ->
+            cursor.collectRows { it.toEvidence() }
+        }
+
+    fun insertCapturedEvidence(
+        parsed: ParsedPaymentEvidence,
+        kind: EvidenceKind,
+    ): CaptureEvidenceResult {
+        val platform = parsed.platform
+        return db.transaction {
+            if (db.rawQuery(
+                    "SELECT id FROM evidence WHERE content_hash = ? LIMIT 1",
+                    arrayOf(parsed.contentHash),
+                ).use { it.moveToFirst() }
+            ) {
+                return@transaction CaptureEvidenceResult(null, duplicate = true, withdrawn = parsed.withdrawn)
+            }
+            if (parsed.withdrawn) {
+                insertEvidence(
+                    TransactionEvidence(
+                        entryId = null,
+                        platform = platform,
+                        kind = kind,
+                        externalId = parsed.externalId,
+                        contentHash = parsed.contentHash,
+                        observedType = parsed.type,
+                        observedStatus = EntryStatus.VOID,
+                        amountCents = parsed.amountCents,
+                        occurredAt = parsed.occurredAt,
+                        merchant = parsed.merchant,
+                        state = EvidenceState.WITHDRAWN,
+                        conflictReason = parsed.reason,
+                    ),
+                )
+                audit(null, "EVIDENCE_WITHDRAWN", "${platform.label}${kind.label}明确显示交易未发生")
+                return@transaction CaptureEvidenceResult(null, duplicate = false, withdrawn = true)
+            }
+            val channelCode = if (platform == EvidencePlatform.ALIPAY) "ALIPAY" else "WECHAT"
+            val channel = channelByCode(channelCode) ?: error("缺少${platform.label}渠道")
+            val source = if (platform == EvidencePlatform.ALIPAY) {
+                EntrySource.ALIPAY_SCREENSHOT
+            } else {
+                EntrySource.WECHAT_SCREENSHOT
+            }
+            val suggested = if (parsed.type == EntryType.EXPENSE) suggestCategory(parsed.merchant)?.id else null
+            val note = buildString {
+                append(if (kind == EvidenceKind.SCREENSHOT) "由付款截图在本机识别" else "由主动分享的付款详情识别")
+                if (parsed.timeEstimated) append("；原文未显示时间，暂按收到时间")
+                append("；核对前不计入统计")
+            }
+            val entryId = insertEntry(
+                LedgerEntry(
+                    type = parsed.type,
+                    status = EntryStatus.PENDING,
+                    amountCents = parsed.amountCents,
+                    occurredAt = parsed.occurredAt,
+                    channelId = channel.id,
+                    categoryId = suggested,
+                    merchant = parsed.merchant,
+                    note = note,
+                    source = source,
+                    sourceKey = "EVIDENCE:${parsed.contentHash}",
+                    originalEvidence = "${platform.label}${kind.label}：${parsed.type.label}，金额与状态均待确认",
+                ),
+            )
+            insertEvidence(
+                TransactionEvidence(
+                    entryId = entryId,
+                    platform = platform,
+                    kind = kind,
+                    externalId = parsed.externalId,
+                    contentHash = parsed.contentHash,
+                    observedType = parsed.type,
+                    observedStatus = EntryStatus.PENDING,
+                    amountCents = parsed.amountCents,
+                    occurredAt = parsed.occurredAt,
+                    merchant = parsed.merchant,
+                ),
+            )
+            audit(entryId, "EVIDENCE_CAPTURE", "新增${platform.label}${kind.label}；原始图片不保存")
+            CaptureEvidenceResult(entryId, duplicate = false, withdrawn = false)
+        }
     }
 
     fun confirmEntry(id: Long, categoryId: Long? = null, merchant: String? = null) {
@@ -265,6 +377,186 @@ class LedgerRepository(context: Context) {
         }
         db.update("entries", values, "id = ?", arrayOf(id.toString()))
         audit(id, "CONFIRM", "由${current.status.label}改为已确认")
+    }
+
+    fun resolveEvidenceWithOfficial(evidenceId: Long) {
+        val evidence = evidenceById(evidenceId) ?: return
+        val entryId = evidence.entryId ?: return
+        val current = entryById(entryId)?.entry ?: return
+        if (evidence.state != EvidenceState.CONFLICT) return
+        val channelCode = if (evidence.platform == EvidencePlatform.ALIPAY) "ALIPAY" else "WECHAT"
+        val channel = channelByCode(channelCode) ?: return
+        val now = System.currentTimeMillis()
+        val officialStatus = evidence.observedStatus
+        db.transaction {
+            db.update(
+                "entries",
+                ContentValues().apply {
+                    put("type", evidence.observedType.name)
+                    put("status", officialStatus.name)
+                    put("amount_cents", evidence.amountCents)
+                    put("occurred_at", evidence.occurredAt)
+                    put("channel_id", channel.id)
+                    put("merchant", evidence.merchant.ifBlank { current.merchant })
+                    if (officialStatus == EntryStatus.CONFIRMED) put("confirmed_at", now) else putNull("confirmed_at")
+                    if (evidence.observedType == EntryType.REFUND) putNull("category_id")
+                    put(
+                        "original_evidence",
+                        listOf(
+                            current.originalEvidence,
+                            "用户采用${evidence.platform.label}官方账单更正：${evidence.conflictReason}",
+                        ).filter { it.isNotBlank() }.joinToString("\n"),
+                    )
+                    put("updated_at", now)
+                },
+                "id = ?",
+                arrayOf(entryId.toString()),
+            )
+            db.update(
+                "evidence",
+                ContentValues().apply {
+                    put("state", EvidenceState.RESOLVED_OFFICIAL.name)
+                    put("conflict_reason", "")
+                },
+                "id = ?",
+                arrayOf(evidenceId.toString()),
+            )
+            audit(entryId, "OFFICIAL_ACCEPTED", "采用官方账单证据，冲突已解决")
+        }
+    }
+
+    fun keepExistingAgainstEvidence(evidenceId: Long) {
+        val evidence = evidenceById(evidenceId) ?: return
+        val entryId = evidence.entryId ?: return
+        val current = entryById(entryId)?.entry ?: return
+        if (evidence.state != EvidenceState.CONFLICT || current.status == EntryStatus.VOID) return
+        val now = System.currentTimeMillis()
+        db.transaction {
+            db.update(
+                "entries",
+                ContentValues().apply {
+                    put("status", EntryStatus.CONFIRMED.name)
+                    putNull("voided_from")
+                    put("confirmed_at", now)
+                    put("updated_at", now)
+                },
+                "id = ?",
+                arrayOf(entryId.toString()),
+            )
+            db.update(
+                "evidence",
+                ContentValues().apply { put("state", EvidenceState.REJECTED.name) },
+                "id = ?",
+                arrayOf(evidenceId.toString()),
+            )
+            audit(entryId, "OFFICIAL_REJECTED", "保留此前确认的账目，官方账单差异未采用")
+        }
+    }
+
+    fun linkRefundAndConfirm(refundId: Long, expenseId: Long) {
+        val refund = entryById(refundId)?.entry ?: return
+        val expense = entryById(expenseId)?.entry ?: return
+        require(refund.type == EntryType.REFUND) { "只有退款可以关联原支出" }
+        require(expense.type == EntryType.EXPENSE && expense.status == EntryStatus.CONFIRMED) {
+            "原记录必须是已确认支出"
+        }
+        require(refund.channelId == expense.channelId) { "退款与原支出必须来自同一渠道" }
+        require(refund.occurredAt >= expense.occurredAt) { "退款不能早于原支出" }
+        val alreadyRefunded = entryViews(
+            selection = """
+                e.type = ? AND e.status = ? AND e.related_entry_id = ? AND e.id != ?
+            """.trimIndent(),
+            selectionArgs = arrayOf(
+                EntryType.REFUND.name,
+                EntryStatus.CONFIRMED.name,
+                expenseId.toString(),
+                refundId.toString(),
+            ),
+        )
+            .sumOf { it.entry.amountCents }
+        require(refund.amountCents <= expense.amountCents - alreadyRefunded) { "累计退款不能超过原支出金额" }
+        val now = System.currentTimeMillis()
+        db.update(
+            "entries",
+            ContentValues().apply {
+                put("status", EntryStatus.CONFIRMED.name)
+                put("related_entry_id", expenseId)
+                if (expense.categoryId == null) putNull("category_id") else put("category_id", expense.categoryId)
+                putNull("voided_from")
+                put("confirmed_at", now)
+                put("updated_at", now)
+            },
+            "id = ?",
+            arrayOf(refundId.toString()),
+        )
+        audit(refundId, "REFUND_LINKED", "确认退款并关联原支出 #$expenseId")
+    }
+
+    fun mergeEvidenceInto(sourceId: Long, targetId: Long) {
+        require(sourceId != targetId) { "不能把记录合并到自己" }
+        val source = entryById(sourceId)?.entry ?: error("待合并记录不存在")
+        val target = entryById(targetId)?.entry ?: error("目标记录不存在")
+        require(source.status != EntryStatus.VOID && target.status != EntryStatus.VOID) {
+            "已作废记录不能参与合并"
+        }
+        require(source.channelId == target.channelId) { "只有同一渠道的记录可以合并证据" }
+        require(source.amountCents == target.amountCents) { "金额不同的记录不能合并" }
+        require(source.type == target.type) { "收支类型不同的记录不能合并" }
+        require(kotlin.math.abs(source.occurredAt - target.occurredAt) <= 24L * 60 * 60 * 1000) {
+            "两条记录发生时间相差超过一天"
+        }
+        val allEvidence = evidence()
+        val sourceEvidence = allEvidence.filter { it.entryId == sourceId && it.state != EvidenceState.WITHDRAWN }
+        val targetEvidence = allEvidence.filter { it.entryId == targetId && it.state != EvidenceState.WITHDRAWN }
+        val platforms = (sourceEvidence + targetEvidence).map { it.platform }.toSet()
+        require(sourceEvidence.isNotEmpty() && targetEvidence.isNotEmpty()) { "两条记录都需要有可核对证据" }
+        require(platforms.size == 1) { "不同平台的资金移动不能合并为同一笔消费" }
+        val targetConfirmed = target.status == EntryStatus.CONFIRMED || source.status == EntryStatus.CONFIRMED
+        val now = System.currentTimeMillis()
+        db.transaction {
+            db.update(
+                "evidence",
+                ContentValues().apply { put("entry_id", targetId) },
+                "entry_id = ? AND state != ?",
+                arrayOf(sourceId.toString(), EvidenceState.WITHDRAWN.name),
+            )
+            db.update(
+                "entries",
+                ContentValues().apply {
+                    if (targetConfirmed) {
+                        put("status", EntryStatus.CONFIRMED.name)
+                        put("confirmed_at", now)
+                    }
+                    if (target.categoryId == null && source.categoryId != null) put("category_id", source.categoryId)
+                    if (target.relatedEntryId == null && source.relatedEntryId != null) {
+                        put("related_entry_id", source.relatedEntryId)
+                    }
+                    put(
+                        "original_evidence",
+                        listOf(
+                            target.originalEvidence,
+                            "用户确认与记录 #$sourceId 为同一笔并合并证据",
+                        ).filter { it.isNotBlank() }.joinToString("\n"),
+                    )
+                    put("updated_at", now)
+                },
+                "id = ?",
+                arrayOf(targetId.toString()),
+            )
+            db.update(
+                "entries",
+                ContentValues().apply {
+                    put("voided_from", source.status.name)
+                    put("status", EntryStatus.VOID.name)
+                    putNull("source_key")
+                    put("updated_at", now)
+                },
+                "id = ?",
+                arrayOf(sourceId.toString()),
+            )
+            audit(sourceId, "EVIDENCE_MERGED", "用户确认与 #$targetId 为同一笔；原记录退出待办")
+            audit(targetId, "EVIDENCE_MERGED", "接收 #$sourceId 的证据；可由详情核对全部证据")
+        }
     }
 
     fun markAsTransfer(id: Long, targetChannelId: Long) {
@@ -363,18 +655,14 @@ class LedgerRepository(context: Context) {
             null,
             "created_at DESC, id DESC",
         ).use { cursor ->
-            buildList {
-                while (cursor.moveToNext()) {
-                    add(
-                        AuditRecord(
-                            id = cursor.long("id"),
-                            entryId = cursor.nullableLong("entry_id"),
-                            action = cursor.string("action"),
-                            details = cursor.string("details"),
-                            createdAt = cursor.long("created_at"),
-                        ),
-                    )
-                }
+            cursor.collectRows { cursor ->
+                AuditRecord(
+                    id = cursor.long("id"),
+                    entryId = cursor.nullableLong("entry_id"),
+                    action = cursor.string("action"),
+                    details = cursor.string("details"),
+                    createdAt = cursor.long("created_at"),
+                )
             }
         }
 
@@ -384,16 +672,25 @@ class LedgerRepository(context: Context) {
         occurredAt: Long,
         excludeId: Long? = null,
         windowMillis: Long = 10 * 60_000L,
-    ): List<EntryView> =
-        allEntryViews().filter {
-            val e = it.entry
-            e.status != EntryStatus.VOID &&
-                e.id != excludeId &&
-                e.channelId == channelId &&
-                e.amountCents == amountCents &&
-                e.type != EntryType.TRANSFER &&
-                kotlin.math.abs(e.occurredAt - occurredAt) <= windowMillis
-        }
+    ): List<EntryView> {
+        val args = mutableListOf(
+            EntryStatus.VOID.name,
+            EntryType.TRANSFER.name,
+            channelId.toString(),
+            amountCents.toString(),
+            (occurredAt - windowMillis).toString(),
+            (occurredAt + windowMillis).toString(),
+        )
+        val excludeClause = if (excludeId == null) "" else " AND e.id != ?"
+        if (excludeId != null) args += excludeId.toString()
+        return entryViews(
+            selection = """
+                e.status != ? AND e.type != ? AND e.channel_id = ? AND e.amount_cents = ?
+                AND e.occurred_at BETWEEN ? AND ?$excludeClause
+            """.trimIndent(),
+            selectionArgs = args.toTypedArray(),
+        )
+    }
 
     fun completeUsingExistingDraft(existingId: Long, draft: LedgerEntry) {
         val existing = entryById(existingId)?.entry ?: return
@@ -418,17 +715,13 @@ class LedgerRepository(context: Context) {
 
     fun rules(): List<ClassificationRule> =
         db.query("rules", null, null, null, null, null, "id DESC").use { cursor ->
-            buildList {
-                while (cursor.moveToNext()) {
-                    add(
-                        ClassificationRule(
-                            id = cursor.long("id"),
-                            merchantPattern = cursor.string("merchant_pattern"),
-                            categoryId = cursor.long("category_id"),
-                            active = cursor.int("active") == 1,
-                        ),
-                    )
-                }
+            cursor.collectRows { cursor ->
+                ClassificationRule(
+                    id = cursor.long("id"),
+                    merchantPattern = cursor.string("merchant_pattern"),
+                    categoryId = cursor.long("category_id"),
+                    active = cursor.int("active") == 1,
+                )
             }
         }
 
@@ -485,56 +778,111 @@ class LedgerRepository(context: Context) {
         )
     }
 
-    fun suggestCategory(merchant: String): Category? {
+    fun suggestCategory(merchant: String): Category? =
+        suggestCategory(merchant, rules(), categories())
+
+    private fun suggestCategory(
+        merchant: String,
+        rules: List<ClassificationRule>,
+        categories: List<Category>,
+    ): Category? {
         if (merchant.isBlank()) return null
         val normalized = merchant.lowercase(Locale.ROOT)
-        val rule = rules().firstOrNull {
+        val rule = rules.firstOrNull {
             it.active && normalized.contains(it.merchantPattern.lowercase(Locale.ROOT))
         } ?: return null
-        return categories().firstOrNull { it.id == rule.categoryId && it.active }
+        return categories.firstOrNull { it.id == rule.categoryId && it.active }
     }
 
     fun imports(): List<ImportSummary> =
         db.query("imports", null, null, null, null, null, "imported_at DESC, id DESC").use { cursor ->
-            buildList {
-                while (cursor.moveToNext()) {
-                    add(
-                        ImportSummary(
-                            id = cursor.long("id"),
-                            source = EntrySource.valueOf(cursor.string("source")),
-                            filename = cursor.string("filename"),
-                            importedAt = cursor.long("imported_at"),
-                            insertedCount = cursor.int("inserted_count"),
-                            mergedCount = cursor.int("merged_count"),
-                            excludedCount = cursor.int("excluded_count"),
-                            undone = cursor.int("undone") == 1,
-                        ),
-                    )
-                }
+            cursor.collectRows { cursor ->
+                ImportSummary(
+                    id = cursor.long("id"),
+                    source = EntrySource.valueOf(cursor.string("source")),
+                    filename = cursor.string("filename"),
+                    importedAt = cursor.long("imported_at"),
+                    insertedCount = cursor.int("inserted_count"),
+                    mergedCount = cursor.int("merged_count"),
+                    excludedCount = cursor.int("excluded_count"),
+                    undone = cursor.int("undone") == 1,
+                )
             }
         }
 
     fun undoImport(importId: Long) {
-        db.beginTransaction()
-        try {
+        val adoptedOfficial = db.rawQuery(
+            "SELECT 1 FROM evidence WHERE import_id = ? AND state = ? LIMIT 1",
+            arrayOf(importId.toString(), EvidenceState.RESOLVED_OFFICIAL.name),
+        ).use { it.moveToFirst() }
+        require(!adoptedOfficial) {
+            "该批次包含你已采用的官方更正，不能整批撤销；请保留批次并逐条核对"
+        }
+        val mergedAfterImport = db.rawQuery(
+            """
+            SELECT 1
+            FROM evidence imported
+            JOIN import_changes change ON change.import_id = imported.import_id
+                AND change.entry_id = imported.entry_id
+                AND change.change_type = 'INSERTED'
+            WHERE imported.import_id = ?
+              AND imported.state != ?
+              AND (
+                  SELECT COUNT(*) FROM evidence linked
+                  WHERE linked.entry_id = imported.entry_id
+                    AND linked.state != ?
+              ) > 1
+            LIMIT 1
+            """.trimIndent(),
+            arrayOf(
+                importId.toString(),
+                EvidenceState.WITHDRAWN.name,
+                EvidenceState.WITHDRAWN.name,
+            ),
+        ).use { it.moveToFirst() }
+        require(!mergedAfterImport) {
+            "该批次中的记录已与你确认的其他证据合并，不能整批撤销"
+        }
+        val movedAfterImport = db.rawQuery(
+            """
+            SELECT 1
+            FROM evidence imported
+            WHERE imported.import_id = ?
+              AND EXISTS (
+                  SELECT 1
+                  FROM import_changes inserted
+                  WHERE inserted.import_id = imported.import_id
+                    AND inserted.change_type = 'INSERTED'
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM import_changes change
+                  WHERE change.import_id = imported.import_id
+                    AND change.entry_id = imported.entry_id
+              )
+            LIMIT 1
+            """.trimIndent(),
+            arrayOf(importId.toString()),
+        ).use { it.moveToFirst() }
+        require(!movedAfterImport) {
+            "该批次中的官方证据已经由你合并到另一条记录，不能整批撤销"
+        }
+        db.transaction {
+            db.delete("evidence", "import_id = ?", arrayOf(importId.toString()))
             val changes = db.rawQuery(
                 "SELECT * FROM import_changes WHERE import_id = ?",
                 arrayOf(importId.toString()),
             ).use { cursor ->
-                buildList {
-                    while (cursor.moveToNext()) {
-                        add(
-                            RestoreChange(
-                                entryId = cursor.long("entry_id"),
-                                type = cursor.string("change_type"),
-                                beforeStatus = cursor.nullableString("before_status"),
-                                beforeSource = cursor.nullableString("before_source"),
-                                beforeSourceKey = cursor.nullableString("before_source_key"),
-                                beforeEvidence = cursor.nullableString("before_evidence"),
-                                beforeCategoryId = cursor.nullableLong("before_category_id"),
-                            ),
-                        )
-                    }
+                cursor.collectRows { cursor ->
+                    RestoreChange(
+                        entryId = cursor.long("entry_id"),
+                        type = cursor.string("change_type"),
+                        beforeStatus = cursor.nullableString("before_status"),
+                        beforeSource = cursor.nullableString("before_source"),
+                        beforeSourceKey = cursor.nullableString("before_source_key"),
+                        beforeEvidence = cursor.nullableString("before_evidence"),
+                        beforeCategoryId = cursor.nullableLong("before_category_id"),
+                    )
                 }
             }
             changes.forEach { change ->
@@ -572,9 +920,6 @@ class LedgerRepository(context: Context) {
                 "id = ? AND undone = 0",
                 arrayOf(importId.toString()),
             )
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -584,23 +929,58 @@ class LedgerRepository(context: Context) {
         records: List<BillRecord>,
     ): BillImportPreview {
         val all = allEntryViews()
+        val existingEvidence = evidence()
+        val entriesById = all.associateBy { it.entry.id }
+        val evidenceByHash = existingEvidence.associateBy { it.contentHash }
+        val evidenceEntryByExternal = buildMap {
+            existingEvidence.forEach { item ->
+                val externalId = item.externalId ?: return@forEach
+                if (item.state == EvidenceState.WITHDRAWN) return@forEach
+                putIfAbsent(item.platform to externalId, item.entryId ?: -1L)
+            }
+        }
+        val entriesByChannelAndAmount = all.groupBy { it.entry.channelId to it.entry.amountCents }
+        val channelsByCode = channels().associateBy { it.code }
         val items = records.mapIndexed { index, record ->
-            val channel = channelByCode(record.channelCode)
-            val duplicate = if (record.proposedStatus == EntryStatus.CONFIRMED) {
-                findBillDuplicate(all, record, channel?.id)
+            val channel = channelsByCode[record.channelCode]
+            val sameSource = evidenceByHash["BILL:${billSourceKey(record, filename, index)}"]
+            val exact = sameSource?.entryId?.let(entriesById::get)
+                ?: findExactBillMatch(
+                    entries = all,
+                    entriesById = entriesById,
+                    evidenceEntryByExternal = evidenceEntryByExternal,
+                    record = record,
+                )
+            val suggestion = if (exact == null && channel != null) {
+                findBillFuzzySuggestion(
+                    entriesByChannelAndAmount[channel.id to record.amountCents].orEmpty(),
+                    record,
+                    channel.id,
+                )
             } else null
-            val relatedExpense = if (record.type == EntryType.REFUND) {
-                findRefundExpense(all, record, channel?.id)
-            } else null
+            val conflict = exact?.entry?.let {
+                it.status == EntryStatus.CONFIRMED &&
+                    (
+                        it.amountCents != record.amountCents ||
+                            it.type != record.type ||
+                            record.proposedStatus != EntryStatus.CONFIRMED
+                        )
+            } == true
             BillPreviewItem(
                 key = "$index:${record.orderId.orEmpty()}:${record.occurredAt}:${record.amountCents}",
                 record = record.copy(
                     channelCode = channel?.code ?: "BANK",
-                    reason = if (duplicate != null) "可靠匹配到已有记录，导入后合并并保留双方证据" else record.reason,
+                    reason = when {
+                        conflict -> "明确单号指向已确认记录，但金额、类型或状态冲突；导入后暂停统计并交给你决定"
+                        exact != null -> "明确单号匹配已有记录，导入后仅补充官方证据"
+                        suggestion != null -> "金额、时间和商户接近已有记录 #${suggestion.entry.id}，仅作提示，不会自动合并"
+                        else -> record.reason
+                    },
                 ),
-                duplicateOf = duplicate?.entry?.id,
-                relatedExpenseId = relatedExpense?.entry?.id,
-                included = record.included,
+                duplicateOf = exact?.entry?.id,
+                suggestedEntryId = suggestion?.entry?.id,
+                conflictWith = exact?.entry?.id?.takeIf { conflict },
+                included = record.included && sameSource == null,
             )
         }
         val warnings = buildList {
@@ -608,7 +988,10 @@ class LedgerRepository(context: Context) {
                 add("没有识别到可自动确认的普通支出；请重点核对预览")
             }
             if (records.any { it.type == EntryType.REFUND }) {
-                add("退款只有在原支出唯一可匹配时才会自动关联，否则保持待确认")
+                add("退款不会按金额和时间自动关联；请在确认时明确选择原支出")
+            }
+            if (items.any { !it.record.orderId.isNullOrBlank() }) {
+                add("只有明确交易单号可以自动匹配；相似记录只提示，不合并")
             }
         }
         return BillImportPreview(source, filename, items, warnings)
@@ -619,8 +1002,10 @@ class LedgerRepository(context: Context) {
         var merged = 0
         var excluded = 0
         val now = System.currentTimeMillis()
-        db.beginTransaction()
-        try {
+        val classificationRules = rules()
+        val classificationCategories = categories()
+        val channelsByCode = channels().associateBy { it.code }
+        return db.transaction {
             val importId = db.insertOrThrow(
                 "imports",
                 null,
@@ -634,105 +1019,166 @@ class LedgerRepository(context: Context) {
                 },
             )
             preview.items.forEachIndexed { index, item ->
-                if (!item.included) {
+                val record = item.record
+                val sourceKey = billSourceKey(record, preview.filename, index)
+                val evidence = record.toTransactionEvidence(
+                    importId = importId,
+                    contentHash = "BILL:$sourceKey",
+                )
+                if (db.rawQuery(
+                        "SELECT 1 FROM evidence WHERE content_hash = ? LIMIT 1",
+                        arrayOf(evidence.contentHash),
+                    ).use { it.moveToFirst() }
+                ) {
                     excluded++
                     return@forEachIndexed
                 }
-                val record = item.record
-                val duplicateId = item.duplicateOf
-                if (duplicateId != null) {
-                    val existing = entryById(duplicateId)?.entry
-                    if (existing == null || existing.status == EntryStatus.VOID) {
-                        excluded++
-                    } else if (existing.status == EntryStatus.PENDING) {
-                        db.insertOrThrow(
-                            "import_changes",
-                            null,
-                            ContentValues().apply {
-                                put("import_id", importId)
-                                put("entry_id", existing.id)
-                                put("change_type", "MERGED")
-                                put("before_status", existing.status.name)
-                                put("before_source", existing.source.name)
-                                if (existing.sourceKey == null) putNull("before_source_key")
-                                else put("before_source_key", existing.sourceKey)
-                                put("before_evidence", existing.originalEvidence)
-                                if (existing.categoryId == null) putNull("before_category_id")
-                                else put("before_category_id", existing.categoryId)
-                            },
+                val existing = item.duplicateOf?.let { entryById(it)?.entry }
+                val notOccurred = recordIsClearlyNotOccurred(record)
+                if (notOccurred) {
+                    if (existing == null) {
+                        if (insertEvidence(evidence.copy(state = EvidenceState.WITHDRAWN))) excluded++
+                    } else if (existing.status == EntryStatus.CONFIRMED) {
+                        recordImportMerge(importId, existing)
+                        pauseConfirmedForConflict(existing, importId, now)
+                        insertEvidence(
+                            evidence.copy(
+                                entryId = existing.id,
+                                state = EvidenceState.CONFLICT,
+                                conflictReason = "官方账单显示 ${record.rawStatus}，与已确认账目冲突",
+                            ),
                         )
-                        val categoryId = existing.categoryId ?: suggestCategory(record.merchant)?.id
-                            ?: if (item.relatedExpenseId != null) entryById(item.relatedExpenseId)?.entry?.categoryId else null
+                        audit(existing.id, "IMPORT_CONFLICT", "官方账单显示交易未发生；暂停统计并等待用户决定")
+                        merged++
+                    } else if (existing.status == EntryStatus.PENDING) {
+                        recordImportMerge(importId, existing)
                         db.update(
                             "entries",
                             ContentValues().apply {
-                                put("status", record.proposedStatus.name)
-                                if (record.proposedStatus == EntryStatus.CONFIRMED) put("confirmed_at", now)
-                                put("source", record.source.name)
-                                put("source_key", billSourceKey(record, preview.filename, index))
-                                put(
-                                    "original_evidence",
-                                    listOf(
-                                        existing.originalEvidence,
-                                        "合并官方账单：${record.rawType}/${record.rawStatus}；订单 ${record.orderId.orEmpty()}",
-                                    ).filter { it.isNotBlank() }.joinToString("\n"),
-                                )
-                                if (categoryId != null) put("category_id", categoryId)
-                                put("import_id", importId)
+                                put("voided_from", EntryStatus.PENDING.name)
+                                put("status", EntryStatus.VOID.name)
                                 put("updated_at", now)
                             },
                             "id = ?",
                             arrayOf(existing.id.toString()),
                         )
-                        audit(existing.id, "IMPORT_MERGE", "与 ${preview.filename} 第 ${index + 1} 条可靠匹配合并")
+                        insertEvidence(evidence.copy(entryId = existing.id, state = EvidenceState.WITHDRAWN))
+                        audit(existing.id, "EVIDENCE_WITHDRAWN", "官方账单明确显示交易关闭或未发生，候选记录退出待办")
                         merged++
                     } else {
+                        insertEvidence(evidence.copy(entryId = existing.id, state = EvidenceState.WITHDRAWN))
                         excluded++
                     }
-                } else {
-                    val channel = channelByCode(record.channelCode) ?: channelByCode("BANK")
-                        ?: error("缺少默认资金渠道")
-                    val related = item.relatedExpenseId?.let { entryById(it)?.entry }
-                    val categoryId = when {
-                        record.type == EntryType.EXPENSE || record.type == EntryType.REFUND ->
-                            related?.categoryId ?: suggestCategory(record.merchant)?.id
-                        else -> null
-                    }
-                    val insertedId = insertEntry(
-                        LedgerEntry(
-                            type = record.type,
-                            status = record.proposedStatus,
-                            amountCents = record.amountCents,
-                            occurredAt = record.occurredAt,
-                            channelId = channel.id,
-                            categoryId = categoryId,
-                            merchant = record.merchant,
-                            note = record.note,
-                            source = record.source,
-                            sourceKey = billSourceKey(record, preview.filename, index),
-                            originalEvidence = buildString {
-                                append("官方账单：${preview.filename}\n")
-                                append("原始类型：${record.rawType}；原始状态：${record.rawStatus}\n")
-                                if (record.orderId != null) append("订单：${record.orderId}")
-                            },
-                            relatedEntryId = related?.id,
-                            importId = importId,
-                            createdAt = now,
-                            updatedAt = now,
-                            confirmedAt = if (record.proposedStatus == EntryStatus.CONFIRMED) now else null,
-                        ),
-                    )
-                    db.insertOrThrow(
-                        "import_changes",
-                        null,
-                        ContentValues().apply {
-                            put("import_id", importId)
-                            put("entry_id", insertedId)
-                            put("change_type", "INSERTED")
-                        },
-                    )
-                    inserted++
+                    return@forEachIndexed
                 }
+                if (!item.included) {
+                    excluded++
+                    return@forEachIndexed
+                }
+                if (existing != null) {
+                    when (existing.status) {
+                        EntryStatus.PENDING -> {
+                            recordImportMerge(importId, existing)
+                            val categoryId = existing.categoryId ?: suggestCategory(
+                                record.merchant,
+                                classificationRules,
+                                classificationCategories,
+                            )?.id
+                            db.update(
+                                "entries",
+                                ContentValues().apply {
+                                    put("status", record.proposedStatus.name)
+                                    if (record.proposedStatus == EntryStatus.CONFIRMED) put("confirmed_at", now)
+                                    put("source", record.source.name)
+                                    put("source_key", sourceKey)
+                                    put(
+                                        "original_evidence",
+                                        listOf(
+                                            existing.originalEvidence,
+                                            "合并官方账单：${record.rawType}/${record.rawStatus}；订单 ${record.orderId.orEmpty()}",
+                                        ).filter { it.isNotBlank() }.joinToString("\n"),
+                                    )
+                                    if (categoryId != null) put("category_id", categoryId)
+                                    put("import_id", importId)
+                                    put("updated_at", now)
+                                },
+                                "id = ?",
+                                arrayOf(existing.id.toString()),
+                            )
+                            insertEvidence(evidence.copy(entryId = existing.id))
+                            audit(existing.id, "IMPORT_MERGE", "与 ${preview.filename} 第 ${index + 1} 条明确匹配并合并证据")
+                            merged++
+                        }
+                        EntryStatus.CONFIRMED -> {
+                            val conflict = existing.amountCents != record.amountCents ||
+                                existing.type != record.type ||
+                                record.proposedStatus != EntryStatus.CONFIRMED
+                            if (conflict) {
+                                recordImportMerge(importId, existing)
+                                pauseConfirmedForConflict(existing, importId, now)
+                                insertEvidence(
+                                    evidence.copy(
+                                        entryId = existing.id,
+                                        state = EvidenceState.CONFLICT,
+                                        conflictReason = "官方账单 ${record.type.label} ${record.amountCents} 分与已确认内容不同",
+                                    ),
+                                )
+                                audit(existing.id, "IMPORT_CONFLICT", "明确单号相同但金额、类型或状态不同；暂停统计")
+                            } else {
+                                recordImportMerge(importId, existing)
+                                insertEvidence(evidence.copy(entryId = existing.id))
+                                audit(existing.id, "EVIDENCE_ATTACH", "补充官方账单证据；已确认内容保持不变")
+                            }
+                            merged++
+                        }
+                        EntryStatus.VOID -> excluded++
+                    }
+                    return@forEachIndexed
+                }
+                val channel = channelsByCode[record.channelCode] ?: channelsByCode["BANK"]
+                    ?: error("缺少默认资金渠道")
+                val categoryId = when {
+                    record.type == EntryType.EXPENSE -> suggestCategory(
+                        record.merchant,
+                        classificationRules,
+                        classificationCategories,
+                    )?.id
+                    else -> null
+                }
+                val insertedId = insertEntry(
+                    LedgerEntry(
+                        type = record.type,
+                        status = record.proposedStatus,
+                        amountCents = record.amountCents,
+                        occurredAt = record.occurredAt,
+                        channelId = channel.id,
+                        categoryId = categoryId,
+                        merchant = record.merchant,
+                        note = record.note,
+                        source = record.source,
+                        sourceKey = sourceKey,
+                        originalEvidence = buildString {
+                            append("官方账单：${preview.filename}\n")
+                            append("原始类型：${record.rawType}；原始状态：${record.rawStatus}\n")
+                            if (record.orderId != null) append("订单：${record.orderId}")
+                        },
+                        importId = importId,
+                        createdAt = now,
+                        updatedAt = now,
+                        confirmedAt = if (record.proposedStatus == EntryStatus.CONFIRMED) now else null,
+                    ),
+                )
+                db.insertOrThrow(
+                    "import_changes",
+                    null,
+                    ContentValues().apply {
+                        put("import_id", importId)
+                        put("entry_id", insertedId)
+                        put("change_type", "INSERTED")
+                    },
+                )
+                insertEvidence(evidence.copy(entryId = insertedId))
+                inserted++
             }
             db.update(
                 "imports",
@@ -744,17 +1190,14 @@ class LedgerRepository(context: Context) {
                 "id = ?",
                 arrayOf(importId.toString()),
             )
-            db.setTransactionSuccessful()
-            return importId
-        } finally {
-            db.endTransaction()
+            importId
         }
     }
 
     fun deleteAllData() {
-        db.beginTransaction()
-        try {
+        db.transaction {
             listOf(
+                "evidence",
                 "import_changes",
                 "imports",
                 "audit_log",
@@ -765,9 +1208,6 @@ class LedgerRepository(context: Context) {
             ).forEach {
                 db.delete(it, null, null)
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -783,51 +1223,33 @@ class LedgerRepository(context: Context) {
     fun restoreBackupJson(json: String) {
         val restoredPreferences = BackupTables.exportedPreferences(json)
         BackupTables.replace(db, json)
-        if (restoredPreferences != null) {
-            val preferences = appContext.getSharedPreferences("ui_settings", Context.MODE_PRIVATE)
-            // Older backups predate custom times and must restore the old 22:00/23:00 defaults.
-            val editor = preferences.edit()
-                .remove("nightly_reminder_hour")
-                .remove("nightly_reminder_minute")
-                .remove("nightly_summary_hour")
-                .remove("nightly_summary_minute")
-            BACKED_UP_PREFERENCES.forEach { key ->
-                if (restoredPreferences.containsKey(key)) {
-                    when (key) {
-                        "backup_reminder_days",
-                        "nightly_reminder_hour",
-                        "nightly_reminder_minute",
-                        "nightly_summary_hour",
-                        "nightly_summary_minute",
-                        -> {
-                            val value = (restoredPreferences[key] as? Number)?.toInt()
-                            if (value != null) editor.putInt(key, value)
-                        }
-                        "last_backup_at" -> {
-                            val value = (restoredPreferences[key] as? Number)?.toLong()
-                            if (value != null) editor.putLong(key, value)
-                        }
-                        "app_lock_enabled",
-                        "backup_reminder_enabled",
-                        "lock_screen_details",
-                        "nightly_reminder_enabled",
-                        "nightly_summary_enabled",
-                        -> editor.putBoolean(key, restoredPreferences[key] == true)
-                        else -> {
-                            val value = restoredPreferences[key]?.toString()
-                            if (value != null) editor.putString(key, value)
-                        }
-                    }
+        appContext.getSharedPreferences("ui_settings", Context.MODE_PRIVATE).edit {
+            // Older backups predate custom times and must restore the old defaults.
+            listOf(
+                "nightly_reminder_hour",
+                "nightly_reminder_minute",
+                "nightly_summary_hour",
+                "nightly_summary_minute",
+            ).forEach(::remove)
+            restoredPreferences?.forEach { (key, value) ->
+                if (key !in BACKED_UP_PREFERENCES) return@forEach
+                when (key) {
+                    "backup_reminder_days",
+                    "nightly_reminder_hour",
+                    "nightly_reminder_minute",
+                    "nightly_summary_hour",
+                    "nightly_summary_minute",
+                    -> (value as? Number)?.toInt()?.let { putInt(key, it) }
+                    "last_backup_at" -> (value as? Number)?.toLong()?.let { putLong(key, it) }
+                    "app_lock_enabled",
+                    "backup_reminder_enabled",
+                    "lock_screen_details",
+                    "nightly_reminder_enabled",
+                    "nightly_summary_enabled",
+                    -> putBoolean(key, value == true)
+                    else -> value?.toString()?.let { putString(key, it) }
                 }
             }
-            editor.apply()
-        } else {
-            appContext.getSharedPreferences("ui_settings", Context.MODE_PRIVATE).edit()
-                .remove("nightly_reminder_hour")
-                .remove("nightly_reminder_minute")
-                .remove("nightly_summary_hour")
-                .remove("nightly_summary_minute")
-                .apply()
         }
         audit(null, "RESTORE", "使用完整备份替换账本")
     }
@@ -889,7 +1311,7 @@ class LedgerRepository(context: Context) {
                 entry.id.toString(),
                 entry.type.label,
                 entry.status.label,
-                "%.2f".format(Locale.ROOT, entry.amountCents / 100.0),
+                Money.plain(entry.amountCents),
                 formatter.format(Instant.ofEpochMilli(entry.occurredAt)),
                 view.channelName,
                 view.parentCategoryName?.let { "$it / ${view.categoryName}" }
@@ -911,14 +1333,30 @@ class LedgerRepository(context: Context) {
 
     internal fun database(): SQLiteDatabase = db
 
-    private fun findBillDuplicate(
-        all: List<EntryView>,
+    private fun findExactBillMatch(
+        entries: List<EntryView>,
+        entriesById: Map<Long, EntryView>,
+        evidenceEntryByExternal: Map<Pair<EvidencePlatform, String>, Long>,
         record: BillRecord,
-        channelId: Long?,
     ): EntryView? {
-        if (channelId == null) return null
+        val platform = record.source.evidencePlatform() ?: return null
+        val orderId = record.orderId?.trim()?.takeIf(String::isNotBlank) ?: return null
+        val evidenceEntryId = evidenceEntryByExternal[platform to orderId]
+        if (evidenceEntryId != null && evidenceEntryId >= 0) return entriesById[evidenceEntryId]
+        return entries.firstOrNull { view ->
+            view.entry.sourceKey?.let { sourceKey ->
+                sourceKey.endsWith("|$orderId") || sourceKey.endsWith(":$orderId")
+            } == true
+        }
+    }
+
+    private fun findBillFuzzySuggestion(
+        candidates: List<EntryView>,
+        record: BillRecord,
+        channelId: Long,
+    ): EntryView? {
         val normalizedMerchant = normalizeMerchant(record.merchant)
-        return all.firstOrNull { view ->
+        return candidates.firstOrNull { view ->
             val entry = view.entry
             if (entry.status == EntryStatus.VOID || entry.channelId != channelId) return@firstOrNull false
             if (entry.occurredAt > record.occurredAt + 10 * 60_000L ||
@@ -928,29 +1366,75 @@ class LedgerRepository(context: Context) {
             val merchantMatch = normalizeMerchant(entry.merchant).let {
                 it.isNotBlank() && it == normalizedMerchant
             }
-            val explicitBillMatch = record.orderId != null &&
-                entry.sourceKey?.endsWith("|${record.orderId}") == true
-            explicitBillMatch || merchantMatch
+            merchantMatch || normalizeMerchant(entry.merchant) == "未识别商户"
         }
     }
 
-    private fun findRefundExpense(
-        all: List<EntryView>,
-        record: BillRecord,
-        channelId: Long?,
-    ): EntryView? {
-        val merchant = normalizeMerchant(record.merchant)
-        if (merchant.isBlank() || channelId == null) return null
-        val maxAge = 90L * 24 * 60 * 60 * 1000
-        val candidates = all.filter {
-            val entry = it.entry
-            entry.status == EntryStatus.CONFIRMED &&
-                entry.type == EntryType.EXPENSE &&
-                entry.channelId == channelId &&
-                entry.occurredAt in (record.occurredAt - maxAge)..record.occurredAt &&
-                normalizeMerchant(entry.merchant) == merchant
-        }
-        return candidates.singleOrNull()
+    private fun recordImportMerge(importId: Long, existing: LedgerEntry) {
+        db.insertOrThrow(
+            "import_changes",
+            null,
+            ContentValues().apply {
+                put("import_id", importId)
+                put("entry_id", existing.id)
+                put("change_type", "MERGED")
+                put("before_status", existing.status.name)
+                put("before_source", existing.source.name)
+                if (existing.sourceKey == null) putNull("before_source_key")
+                else put("before_source_key", existing.sourceKey)
+                put("before_evidence", existing.originalEvidence)
+                if (existing.categoryId == null) putNull("before_category_id")
+                else put("before_category_id", existing.categoryId)
+            },
+        )
+    }
+
+    private fun pauseConfirmedForConflict(existing: LedgerEntry, importId: Long, now: Long) {
+        db.update(
+            "entries",
+            ContentValues().apply {
+                put("status", EntryStatus.PENDING.name)
+                putNull("confirmed_at")
+                put("updated_at", now)
+            },
+            "id = ?",
+            arrayOf(existing.id.toString()),
+        )
+        audit(existing.id, "PAUSED_FOR_CONFLICT", "官方账单与已确认账目冲突；暂停参与统计，等待用户决定")
+    }
+
+    private fun recordIsClearlyNotOccurred(record: BillRecord): Boolean {
+        val status = "${record.rawStatus} ${record.rawType}"
+        return !record.included && listOf("关闭", "未付款", "失败", "取消", "撤销", "未支付").any(status::contains) &&
+            !listOf("退款", "退回").any(status::contains)
+    }
+
+    private fun BillRecord.toTransactionEvidence(
+        importId: Long,
+        contentHash: String,
+    ) = TransactionEvidence(
+        platform = source.evidencePlatform() ?: EvidencePlatform.ALIPAY,
+        kind = EvidenceKind.OFFICIAL_BILL,
+        externalId = orderId?.trim()?.takeIf(String::isNotBlank),
+        contentHash = contentHash,
+        observedType = type,
+        observedStatus = proposedStatus,
+        amountCents = amountCents,
+        occurredAt = occurredAt,
+        merchant = merchant,
+        importId = importId,
+    )
+
+    private fun EntrySource.evidencePlatform(): EvidencePlatform? = when (this) {
+        EntrySource.ALIPAY_NOTIFICATION,
+        EntrySource.ALIPAY_SCREENSHOT,
+        EntrySource.ALIPAY_BILL,
+        -> EvidencePlatform.ALIPAY
+        EntrySource.WECHAT_NOTIFICATION,
+        EntrySource.WECHAT_SCREENSHOT,
+        EntrySource.WECHAT_BILL,
+        -> EvidencePlatform.WECHAT
+        else -> null
     }
 
     private fun normalizeMerchant(value: String): String =
@@ -964,6 +1448,52 @@ class LedgerRepository(context: Context) {
             .take(24)
         return "BILL_HASH:$hash"
     }
+
+    private fun insertEvidence(evidence: TransactionEvidence): Boolean =
+        db.insertWithOnConflict(
+            "evidence",
+            null,
+            ContentValues().apply {
+                if (evidence.entryId == null) putNull("entry_id") else put("entry_id", evidence.entryId)
+                put("platform", evidence.platform.name)
+                put("kind", evidence.kind.name)
+                if (evidence.externalId == null) putNull("external_id") else put("external_id", evidence.externalId)
+                put("content_hash", evidence.contentHash)
+                put("observed_type", evidence.observedType.name)
+                put("observed_status", evidence.observedStatus.name)
+                put("amount_cents", evidence.amountCents)
+                put("occurred_at", evidence.occurredAt)
+                put("merchant", evidence.merchant.trim())
+                put("state", evidence.state.name)
+                put("conflict_reason", evidence.conflictReason)
+                if (evidence.importId == null) putNull("import_id") else put("import_id", evidence.importId)
+                put("created_at", evidence.createdAt)
+            },
+            SQLiteDatabase.CONFLICT_IGNORE,
+        ) != -1L
+
+    private fun evidenceById(id: Long): TransactionEvidence? =
+        db.query("evidence", null, "id = ?", arrayOf(id.toString()), null, null, null, "1").use { cursor ->
+            if (cursor.moveToFirst()) cursor.toEvidence() else null
+        }
+
+    private fun Cursor.toEvidence() = TransactionEvidence(
+        id = long("id"),
+        entryId = nullableLong("entry_id"),
+        platform = EvidencePlatform.valueOf(string("platform")),
+        kind = EvidenceKind.valueOf(string("kind")),
+        externalId = nullableString("external_id"),
+        contentHash = string("content_hash"),
+        observedType = EntryType.valueOf(string("observed_type")),
+        observedStatus = EntryStatus.valueOf(string("observed_status")),
+        amountCents = long("amount_cents"),
+        occurredAt = long("occurred_at"),
+        merchant = string("merchant"),
+        state = EvidenceState.valueOf(string("state")),
+        conflictReason = string("conflict_reason"),
+        importId = nullableLong("import_id"),
+        createdAt = long("created_at"),
+    )
 
     internal fun audit(entryId: Long?, action: String, details: String) {
         db.insert(
@@ -1065,6 +1595,9 @@ class LedgerRepository(context: Context) {
     )
 
     private fun Boolean.asInt() = if (this) 1 else 0
+    private inline fun <T> Cursor.collectRows(transform: (Cursor) -> T): List<T> = buildList {
+        while (moveToNext()) add(transform(this@collectRows))
+    }
     private fun Cursor.string(name: String): String = getString(getColumnIndexOrThrow(name)) ?: ""
     private fun Cursor.nullableString(name: String): String? {
         val index = getColumnIndexOrThrow(name)

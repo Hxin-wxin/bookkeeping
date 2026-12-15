@@ -133,7 +133,7 @@ fun HomeScreen(
                 TodoCard(
                     title = "待确认",
                     count = pending,
-                    detail = "通知、退款和含糊导入",
+                    detail = "通知、截图、退款和官方账单争议",
                     modifier = Modifier.weight(1f),
                     onClick = { onOpenLedger(EntryStatus.PENDING, false) },
                 )
@@ -153,9 +153,9 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("自动捕获尚未开启", fontWeight = FontWeight.SemiBold)
+                        Text("后台通知捕获尚未开启", fontWeight = FontWeight.SemiBold)
                         Text(
-                            "手工记账和账单导入照常可用。只有明确授权的支付宝、微信付款通知会被读取为待确认记录。",
+                            "手工记账、主动分享付款详情或截图以及官方账单导入照常可用。授权后只会读取支付宝、微信明确的付款通知并生成待确认记录。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         FilledTonalButton(onClick = onOpenNotificationSettings) {

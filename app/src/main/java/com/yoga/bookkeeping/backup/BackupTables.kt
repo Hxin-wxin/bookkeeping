@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.util.Base64
+import androidx.core.database.sqlite.transaction
 import com.yoga.bookkeeping.data.LedgerDataMigrations
 import org.json.JSONArray
 import org.json.JSONObject
@@ -13,6 +14,7 @@ object BackupTables {
         "channels",
         "categories",
         "entries",
+        "evidence",
         "rules",
         "imports",
         "import_changes",
@@ -75,8 +77,7 @@ object BackupTables {
         require(root.optString("format") == "bookkeeping-full-backup") { "不是记账本的完整备份" }
         require(root.optInt("backupVersion") == 1) { "不支持这个备份版本" }
         val tables = root.getJSONObject("tables")
-        db.beginTransaction()
-        try {
+        db.transaction {
             orderedTables.asReversed().forEach { db.delete(it, null, null) }
             orderedTables.forEach { table ->
                 val rows = tables.optJSONArray(table) ?: JSONArray()
@@ -97,9 +98,6 @@ object BackupTables {
                 }
             }
             LedgerDataMigrations.apply(db)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 }

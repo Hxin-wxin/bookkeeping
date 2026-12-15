@@ -9,7 +9,16 @@ class LedgerMathTest {
         val views = listOf(
             view(1, EntryType.EXPENSE, EntryStatus.CONFIRMED, 10_000, topCategory = 1, category = 11, parent = "餐饮"),
             view(2, EntryType.EXPENSE, EntryStatus.CONFIRMED, 2_000, topCategory = 1, category = 12, parent = "餐饮"),
-            view(3, EntryType.REFUND, EntryStatus.CONFIRMED, 3_000, topCategory = 1, category = 11, parent = "餐饮"),
+            view(
+                3,
+                EntryType.REFUND,
+                EntryStatus.CONFIRMED,
+                3_000,
+                topCategory = 1,
+                category = 11,
+                parent = "餐饮",
+                relatedEntryId = 1,
+            ),
             view(4, EntryType.EXPENSE, EntryStatus.PENDING, 9_999, topCategory = 1, category = 11, parent = "餐饮"),
             view(5, EntryType.TRANSFER, EntryStatus.CONFIRMED, 50_000, topCategory = null, category = null),
             view(6, EntryType.INCOME, EntryStatus.CONFIRMED, 80_000, topCategory = null, category = null),
@@ -33,14 +42,36 @@ class LedgerMathTest {
     }
 
     @Test
-    fun refundCanMakeCategoryNetNegative() {
+    fun linkedRefundReducesOnlyItsOwnExpense() {
         val summary = LedgerMath.summarize(
             listOf(
-                view(1, EntryType.REFUND, EntryStatus.CONFIRMED, 2_500, topCategory = 1, category = 11, parent = "购物"),
+                view(10, EntryType.EXPENSE, EntryStatus.CONFIRMED, 4_000, topCategory = 1, category = 11, parent = "购物"),
+                view(
+                    11,
+                    EntryType.REFUND,
+                    EntryStatus.CONFIRMED,
+                    2_500,
+                    topCategory = 1,
+                    category = 11,
+                    parent = "购物",
+                    relatedEntryId = 10,
+                ),
             ),
         )
-        assertEquals(-2_500L, summary.netExpenseCents)
-        assertEquals(-2_500L, summary.categoryTotals.single().netExpenseCents)
+        assertEquals(1_500L, summary.netExpenseCents)
+        assertEquals(1_500L, summary.categoryTotals.single().netExpenseCents)
+    }
+
+    @Test
+    fun unlinkedRefundCannotReduceUnrelatedSpending() {
+        val summary = LedgerMath.summarize(
+            listOf(
+                view(1, EntryType.EXPENSE, EntryStatus.CONFIRMED, 4_000),
+                view(2, EntryType.REFUND, EntryStatus.CONFIRMED, 2_500),
+            ),
+        )
+        assertEquals(4_000L, summary.netExpenseCents)
+        assertEquals(0L, summary.refundCents)
     }
 
     @Test
@@ -69,6 +100,7 @@ class LedgerMathTest {
         topCategory: Long? = null,
         category: Long? = null,
         parent: String? = null,
+        relatedEntryId: Long? = null,
     ): EntryView = EntryView(
         entry = LedgerEntry(
             id = id,
@@ -78,6 +110,7 @@ class LedgerMathTest {
             occurredAt = occurredAt,
             channelId = channelId,
             categoryId = category,
+            relatedEntryId = relatedEntryId,
             source = EntrySource.MANUAL,
         ),
         channelName = "测试渠道",

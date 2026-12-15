@@ -41,6 +41,7 @@ import com.yoga.bookkeeping.domain.Channel
 import com.yoga.bookkeeping.domain.ClassificationRule
 import com.yoga.bookkeeping.domain.EntrySource
 import com.yoga.bookkeeping.notify.NightlyKind
+import com.yoga.bookkeeping.notify.NightlyTime
 import com.yoga.bookkeeping.notify.NotificationSystemState
 
 @Composable
@@ -52,6 +53,7 @@ fun SettingsScreen(
     onOpenAppNotificationSettings: () -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onToggleNightly: (NightlyKind, Boolean) -> Unit,
+    onSetNightlyTime: (NightlyKind, NightlyTime) -> Unit,
     onSetLockScreenDetails: (Boolean) -> Unit,
     onImportBills: () -> Unit,
     onEncryptedBackup: () -> Unit,
@@ -99,6 +101,7 @@ fun SettingsScreen(
                 state = state,
                 system = notificationSystemState,
                 onToggle = onToggleNightly,
+                onSetTime = onSetNightlyTime,
                 onOpenNotificationSettings = onOpenAppNotificationSettings,
                 onOpenExactAlarmSettings = onOpenExactAlarmSettings,
                 onSetLockScreenDetails = onSetLockScreenDetails,

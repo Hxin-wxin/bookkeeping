@@ -785,11 +785,21 @@ class LedgerRepository(context: Context) {
         BackupTables.replace(db, json)
         if (restoredPreferences != null) {
             val preferences = appContext.getSharedPreferences("ui_settings", Context.MODE_PRIVATE)
+            // Older backups predate custom times and must restore the old 22:00/23:00 defaults.
             val editor = preferences.edit()
+                .remove("nightly_reminder_hour")
+                .remove("nightly_reminder_minute")
+                .remove("nightly_summary_hour")
+                .remove("nightly_summary_minute")
             BACKED_UP_PREFERENCES.forEach { key ->
                 if (restoredPreferences.containsKey(key)) {
                     when (key) {
-                        "backup_reminder_days" -> {
+                        "backup_reminder_days",
+                        "nightly_reminder_hour",
+                        "nightly_reminder_minute",
+                        "nightly_summary_hour",
+                        "nightly_summary_minute",
+                        -> {
                             val value = (restoredPreferences[key] as? Number)?.toInt()
                             if (value != null) editor.putInt(key, value)
                         }
@@ -811,6 +821,13 @@ class LedgerRepository(context: Context) {
                 }
             }
             editor.apply()
+        } else {
+            appContext.getSharedPreferences("ui_settings", Context.MODE_PRIVATE).edit()
+                .remove("nightly_reminder_hour")
+                .remove("nightly_reminder_minute")
+                .remove("nightly_summary_hour")
+                .remove("nightly_summary_minute")
+                .apply()
         }
         audit(null, "RESTORE", "使用完整备份替换账本")
     }
@@ -984,6 +1001,10 @@ class LedgerRepository(context: Context) {
             "last_summary_delivered",
             "reminder_enabled_from",
             "last_reminder_delivered",
+            "nightly_reminder_hour",
+            "nightly_reminder_minute",
+            "nightly_summary_hour",
+            "nightly_summary_minute",
         )
     }
 

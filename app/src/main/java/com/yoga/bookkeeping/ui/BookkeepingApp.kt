@@ -225,6 +225,7 @@ fun BookkeepingApp(
                     onOpenAppNotificationSettings = onOpenAppNotificationSettings,
                     onOpenExactAlarmSettings = onOpenExactAlarmSettings,
                     onToggleNightly = ::requestNightlyToggle,
+                    onSetNightlyTime = viewModel::setNightlyTime,
                     onSetLockScreenDetails = viewModel::setLockScreenDetails,
                     onImportBills = { showImportSetup = true },
                     onEncryptedBackup = { showBackupPassword = true },

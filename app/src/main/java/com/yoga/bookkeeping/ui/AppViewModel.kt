@@ -24,6 +24,7 @@ import com.yoga.bookkeeping.importer.BillFileReader
 import com.yoga.bookkeeping.importer.BillImportPreview
 import com.yoga.bookkeeping.notify.NightlyKind
 import com.yoga.bookkeeping.notify.NightlyNotifier
+import com.yoga.bookkeeping.notify.NightlyTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -83,6 +84,8 @@ data class UiState(
     val budgetOverrides: List<MonthlyBudgetOverride> = emptyList(),
     val nightlyReminderEnabled: Boolean = false,
     val nightlySummaryEnabled: Boolean = false,
+    val nightlyReminderTime: NightlyTime = NightlyTime.DEFAULT_REMINDER,
+    val nightlySummaryTime: NightlyTime = NightlyTime.DEFAULT_SUMMARY,
     val showDetailsOnLockScreen: Boolean = false,
     val message: String? = null,
     val error: String? = null,
@@ -479,6 +482,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 lastBackupAt = preferences.getLong("last_backup_at", 0L).takeIf { it > 0 },
                 nightlyReminderEnabled = NightlyNotifier.isEnabled(app, NightlyKind.REMINDER),
                 nightlySummaryEnabled = NightlyNotifier.isEnabled(app, NightlyKind.SUMMARY),
+                nightlyReminderTime = NightlyNotifier.scheduledTime(app, NightlyKind.REMINDER),
+                nightlySummaryTime = NightlyNotifier.scheduledTime(app, NightlyKind.SUMMARY),
                 showDetailsOnLockScreen = NightlyNotifier.showDetailsOnLockScreen(app),
             )
         }
@@ -525,6 +530,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.value = _state.value.copy(
             nightlyReminderEnabled = NightlyNotifier.isEnabled(app, NightlyKind.REMINDER),
             nightlySummaryEnabled = NightlyNotifier.isEnabled(app, NightlyKind.SUMMARY),
+        )
+    }
+
+    fun setNightlyTime(kind: NightlyKind, time: NightlyTime) {
+        NightlyNotifier.setTime(app, kind, time)
+        _state.value = _state.value.copy(
+            nightlyReminderTime = NightlyNotifier.scheduledTime(app, NightlyKind.REMINDER),
+            nightlySummaryTime = NightlyNotifier.scheduledTime(app, NightlyKind.SUMMARY),
         )
     }
 
@@ -610,6 +623,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         lastBackupAt = preferences.getLong("last_backup_at", 0L).takeIf { it > 0 },
         nightlyReminderEnabled = preferences.getBoolean("nightly_reminder_enabled", false),
         nightlySummaryEnabled = preferences.getBoolean("nightly_summary_enabled", false),
+        nightlyReminderTime = NightlyNotifier.scheduledTime(app, NightlyKind.REMINDER),
+        nightlySummaryTime = NightlyNotifier.scheduledTime(app, NightlyKind.SUMMARY),
         showDetailsOnLockScreen = preferences.getBoolean("lock_screen_details", false),
     )
 

@@ -121,6 +121,10 @@ class LedgerRepositoryInstrumentedTest {
                 .putBoolean("nightly_summary_enabled", true)
                 .putBoolean("lock_screen_details", true)
                 .putString("summary_enabled_from", "2026-12-16")
+                .putInt("nightly_reminder_hour", 21)
+                .putInt("nightly_reminder_minute", 35)
+                .putInt("nightly_summary_hour", 8)
+                .putInt("nightly_summary_minute", 15)
                 .apply()
 
             assertEquals(300_000L, repository.budgetForMonth(YearMonth.of(2026, 11)).effectiveAmountCents)
@@ -140,6 +144,23 @@ class LedgerRepositoryInstrumentedTest {
             assertTrue(preferences.getBoolean("nightly_summary_enabled", false))
             assertTrue(preferences.getBoolean("lock_screen_details", false))
             assertEquals("2026-12-16", preferences.getString("summary_enabled_from", null))
+            assertEquals(21, preferences.getInt("nightly_reminder_hour", -1))
+            assertEquals(35, preferences.getInt("nightly_reminder_minute", -1))
+            assertEquals(8, preferences.getInt("nightly_summary_hour", -1))
+            assertEquals(15, preferences.getInt("nightly_summary_minute", -1))
+
+            val legacyBackup = org.json.JSONObject(backupJson).apply {
+                remove("preferences")
+            }.toString()
+            repository.restoreBackupJson(legacyBackup)
+            assertTrue(
+                NightlyNotifier.scheduledTime(context, NightlyKind.REMINDER) ==
+                    com.yoga.bookkeeping.notify.NightlyTime.DEFAULT_REMINDER,
+            )
+            assertTrue(
+                NightlyNotifier.scheduledTime(context, NightlyKind.SUMMARY) ==
+                    com.yoga.bookkeeping.notify.NightlyTime.DEFAULT_SUMMARY,
+            )
         } finally {
             repository.deleteAllData()
             preferences.edit().clear().apply()
@@ -155,10 +176,15 @@ class LedgerRepositoryInstrumentedTest {
             context.packageName,
             android.Manifest.permission.POST_NOTIFICATIONS,
         )
+        NightlyNotifier.setTime(context, NightlyKind.REMINDER, com.yoga.bookkeeping.notify.NightlyTime.DEFAULT_REMINDER)
+        NightlyNotifier.setTime(context, NightlyKind.SUMMARY, com.yoga.bookkeeping.notify.NightlyTime.DEFAULT_SUMMARY)
         NightlyNotifier.setShowDetailsOnLockScreen(context, false)
         try {
             NightlyNotifier.setEnabled(context, NightlyKind.REMINDER, true)
             val date = LocalDate.now()
+            context.getSharedPreferences("ui_settings", android.content.Context.MODE_PRIVATE).edit()
+                .putString("reminder_enabled_from", date.toString())
+                .apply()
             NightlyNotifier.deliverReminder(
                 context,
                 date,
@@ -195,6 +221,10 @@ class LedgerRepositoryInstrumentedTest {
                 .remove("last_summary_delivered")
                 .remove("reminder_enabled_from")
                 .remove("last_reminder_delivered")
+                .remove("nightly_reminder_hour")
+                .remove("nightly_reminder_minute")
+                .remove("nightly_summary_hour")
+                .remove("nightly_summary_minute")
                 .apply()
         }
     }

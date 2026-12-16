@@ -2,6 +2,7 @@ package com.yoga.bookkeeping.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,7 +10,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
@@ -22,6 +25,9 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,6 +53,8 @@ import com.yoga.bookkeeping.domain.EntryType
 import com.yoga.bookkeeping.domain.EntryView
 import com.yoga.bookkeeping.domain.LedgerMath
 import com.yoga.bookkeeping.domain.Money
+import com.yoga.bookkeeping.ui.components.EntryCard
+import com.yoga.bookkeeping.ui.theme.tabularNumbers
 import java.time.YearMonth
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -116,30 +124,38 @@ fun AddEntryDialog(
                     ) { Text("保存") }
                 },
             )
-            LazyColumn(
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f),
+
+            // 金额和类型固定在顶部：录入时最常看的两件事不会随表单滚走。
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = MaterialTheme.shapes.large,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
-                item {
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        listOf(EntryType.EXPENSE, EntryType.INCOME, EntryType.REFUND, EntryType.TRANSFER).forEach {
-                            FilterChip(selected = type == it, onClick = { type = it }, label = { Text(it.label) })
-                        }
-                    }
-                }
-                item {
+                Column(
+                    Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    EntryTypeSegmentedRow(selected = type, onSelect = { type = it })
                     Text(
-                        if (amount.isBlank()) "¥0.00" else "¥$amount",
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        style = MaterialTheme.typography.displayMedium,
+                        text = if (amount.isBlank()) "¥0.00" else "¥$amount",
+                        modifier = Modifier.fillMaxWidth(),
+                        style = MaterialTheme.typography.displaySmall.tabularNumbers(),
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.End,
                     )
                 }
+            }
+
+            LazyColumn(
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 8.dp,
+                    bottom = 12.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f),
+            ) {
                 item {
                     DropdownSelector(
                         label = if (type == EntryType.TRANSFER) "转出渠道" else "支付渠道",
@@ -203,15 +219,46 @@ fun AddEntryDialog(
                     )
                 }
                 item {
-                    Text("发生时间默认为现在；保存后可在明细中修改。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "发生时间默认为现在；保存后可在明细中修改。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                item {
+            }
+
+            // 数字键盘贴在底部，不再跟着表单滚到看不见的地方。
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
                     AmountKeypad(
                         onKey = { amount = appendAmountKey(amount, it) },
                         onBackspace = { amount = amount.dropLast(1).takeUnless { it == "-" } ?: "" },
                     )
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EntryTypeSegmentedRow(
+    selected: EntryType,
+    onSelect: (EntryType) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val types = listOf(EntryType.EXPENSE, EntryType.INCOME, EntryType.REFUND, EntryType.TRANSFER)
+    SingleChoiceSegmentedButtonRow(modifier.fillMaxWidth()) {
+        types.forEachIndexed { index, type ->
+            SegmentedButton(
+                selected = selected == type,
+                onClick = { onSelect(type) },
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = types.size),
+                label = { Text(type.label, maxLines = 1) },
+            )
         }
     }
 }
@@ -425,18 +472,15 @@ fun EntryEditorDialog(
                     }
                 }
                 item {
-                    DropdownSelector(
-                        "类型",
-                        type,
-                        EntryType.entries.map { it to it.label },
-                        {
+                    EntryTypeSegmentedRow(
+                        selected = type,
+                        onSelect = {
                             type = it
                             val selectedKind = state.categories.firstOrNull { category -> category.id == categoryId }?.kind
                             if (it == EntryType.TRANSFER || (selectedKind != null && selectedKind != categoryKindFor(it))) {
                                 categoryId = null
                             }
                         },
-                        Modifier.fillMaxWidth(),
                     )
                 }
                 item {
@@ -688,10 +732,16 @@ private fun AmountKeypad(
         rows.forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 row.forEach { key ->
-                    FilledTonalButton(
+                    Surface(
                         onClick = { if (key == "⌫") onBackspace() else onKey(key) },
-                        modifier = Modifier.weight(1f).height(54.dp),
-                    ) { Text(key, style = MaterialTheme.typography.titleLarge) }
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.weight(1f).height(50.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(key, style = MaterialTheme.typography.titleLarge)
+                        }
+                    }
                 }
             }
         }

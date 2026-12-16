@@ -1,5 +1,12 @@
 package com.yoga.bookkeeping.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,8 +24,11 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -42,6 +52,7 @@ import com.yoga.bookkeeping.domain.CategoryKind
 import com.yoga.bookkeeping.domain.EntryStatus
 import com.yoga.bookkeeping.domain.EntryType
 import com.yoga.bookkeeping.domain.EntryView
+import com.yoga.bookkeeping.ui.theme.Motion
 
 internal data class CategoryDirectory(
     val root: Category,
@@ -139,7 +150,7 @@ fun CategoryPickerField(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Start,
             )
-            Text(" ▾")
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
         }
     }
     if (expanded) {
@@ -203,29 +214,54 @@ private fun CategoryPickerPanel(
                         )
                         TextButton(onClick = onDismiss) { Text("关闭") }
                     }
-                    if (openDirectory != null) {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth().weight(1f),
-                        ) {
-                            items(openDirectory.children, key = { it.id }) { child ->
-                                CategoryChoiceButton(
-                                    text = child.name,
-                                    selected = child.id == selectedId,
-                                    onClick = { onSelect(child.id) },
+                    AnimatedContent(
+                        targetState = openRootId,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        transitionSpec = {
+                            if (targetState != null) {
+                                (
+                                    slideInHorizontally(tween(Motion.Medium)) { it / 5 } +
+                                        fadeIn(tween(Motion.Medium))
+                                    ).togetherWith(
+                                    slideOutHorizontally(tween(Motion.Short)) { -it / 5 } +
+                                        fadeOut(tween(Motion.Instant)),
+                                )
+                            } else {
+                                (
+                                    slideInHorizontally(tween(Motion.Medium)) { -it / 5 } +
+                                        fadeIn(tween(Motion.Medium))
+                                    ).togetherWith(
+                                    slideOutHorizontally(tween(Motion.Short)) { it / 5 } +
+                                        fadeOut(tween(Motion.Instant)),
                                 )
                             }
-                        }
-                    } else {
+                        },
+                        label = "categoryLevel",
+                    ) { rootId ->
+                        val directory = directories.firstOrNull { it.root.id == rootId && !it.selectDirectly }
+                        if (directory != null) {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(2),
+                                contentPadding = PaddingValues(16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                items(directory.children, key = { it.id }) { child ->
+                                    CategoryChoiceButton(
+                                        text = child.name,
+                                        selected = child.id == selectedId,
+                                        onClick = { onSelect(child.id) },
+                                    )
+                                }
+                            }
+                        } else {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(2),
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            modifier = Modifier.fillMaxSize(),
                         ) {
                             if (recent.isNotEmpty()) {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -284,6 +320,7 @@ private fun CategoryPickerPanel(
                 }
             }
         }
+    }
     }
 }
 

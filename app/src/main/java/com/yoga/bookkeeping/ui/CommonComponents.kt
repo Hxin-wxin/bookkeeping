@@ -1,117 +1,44 @@
 package com.yoga.bookkeeping.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.yoga.bookkeeping.domain.EntryStatus
-import com.yoga.bookkeeping.domain.EntryType
-import com.yoga.bookkeeping.domain.EntryView
-import com.yoga.bookkeeping.domain.Money
-
-@Composable
-fun EntryCard(
-    view: EntryView,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val entry = view.entry
-    val muted = entry.status == EntryStatus.VOID
-    Card(
-        modifier = modifier.fillMaxWidth().clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(
-            containerColor = if (muted) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-            else MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = entry.merchant.ifBlank {
-                        view.categoryName ?: if (entry.type == EntryType.TRANSFER) "渠道间转账" else "未填写商户"
-                    },
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (muted) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-                    else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = buildString {
-                        append(formatDateTime(entry.occurredAt))
-                        append(" · ")
-                        append(entry.type.label)
-                        append(" · ")
-                        append(view.channelName)
-                        if (entry.type == EntryType.TRANSFER && view.targetChannelName != null) {
-                            append(" → ")
-                            append(view.targetChannelName)
-                        } else if (!view.categoryName.isNullOrBlank()) {
-                            append(" · ")
-                            append(view.parentCategoryName?.let { "$it · " }.orEmpty())
-                            append(view.categoryName)
-                        } else if (entry.type != EntryType.TRANSFER) {
-                            append(" · 未分类")
-                        }
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = "${entry.source.label} · ${entry.status.label}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = when (entry.status) {
-                        EntryStatus.PENDING -> MaterialTheme.colorScheme.tertiary
-                        EntryStatus.CONFIRMED -> MaterialTheme.colorScheme.primary
-                        EntryStatus.VOID -> MaterialTheme.colorScheme.error
-                    },
-                )
-            }
-            Text(
-                text = (if (entry.type == EntryType.INCOME) "+" else if (entry.type == EntryType.REFUND) "−" else "") +
-                    Money.format(entry.amountCents),
-                fontWeight = FontWeight.Bold,
-                color = when {
-                    muted -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                    entry.type == EntryType.INCOME -> Color(0xFF16825D)
-                    entry.type == EntryType.REFUND -> Color(0xFFC26A00)
-                    else -> MaterialTheme.colorScheme.onSurface
-                },
-            )
-        }
-    }
-}
+import androidx.compose.ui.window.Dialog
+import com.yoga.bookkeeping.ui.theme.Dimens
+import com.yoga.bookkeeping.ui.theme.Motion
 
 @Composable
 fun <T> DropdownSelector(
@@ -130,6 +57,7 @@ fun <T> DropdownSelector(
                 onClick = { expanded = true },
                 enabled = enabled,
                 modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
             ) {
                 Text(
                     options.firstOrNull { it.first == selected }?.second ?: "请选择",
@@ -137,9 +65,13 @@ fun <T> DropdownSelector(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(" ▾")
+                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
             }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                shape = MaterialTheme.shapes.medium,
+            ) {
                 options.forEach { (value, text) ->
                     DropdownMenuItem(
                         text = { Text(text) },
@@ -166,8 +98,12 @@ fun SectionCard(
         modifier = Modifier.fillMaxWidth().then(
             if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
         ),
+        shape = MaterialTheme.shapes.large,
     ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            Modifier.fillMaxWidth().padding(Dimens.CardPadding),
+            verticalArrangement = Arrangement.spacedBy(Dimens.Small),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -186,6 +122,10 @@ fun SectionCard(
     }
 }
 
+/**
+ * 确认弹窗。系统的 Dialog 只有整窗淡入，这里给内容补一个 0.96 的缩放，
+ * 让"弹出"这件事在视觉上有起点。
+ */
 @Composable
 fun ConfirmDialog(
     title: String,
@@ -195,15 +135,43 @@ fun ConfirmDialog(
     onDismiss: () -> Unit,
     destructive: Boolean = false,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = { Text(text) },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(confirmLabel, color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+    Dialog(onDismissRequest = onDismiss) {
+        var visible by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { visible = true }
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(Motion.Short)) + scaleIn(initialScale = 0.96f, animationSpec = tween(Motion.Medium)),
+            exit = fadeOut(tween(Motion.Instant)) + scaleOut(targetScale = 0.96f, animationSpec = tween(Motion.Instant)),
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 6.dp,
+            ) {
+                Column(
+                    Modifier.padding(Dimens.Section),
+                    verticalArrangement = Arrangement.spacedBy(Dimens.Item),
+                ) {
+                    Text(title, style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Dimens.Small, Alignment.End),
+                    ) {
+                        TextButton(onClick = onDismiss, modifier = Modifier.widthIn(min = 72.dp)) { Text("取消") }
+                        TextButton(onClick = onConfirm, modifier = Modifier.widthIn(min = 72.dp)) {
+                            Text(
+                                confirmLabel,
+                                color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
             }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+        }
+    }
 }

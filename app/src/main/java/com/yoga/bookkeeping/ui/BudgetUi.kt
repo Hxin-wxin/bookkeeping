@@ -1,6 +1,8 @@
 package com.yoga.bookkeeping.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +39,7 @@ import com.yoga.bookkeeping.domain.LedgerMath
 import com.yoga.bookkeeping.domain.Money
 import com.yoga.bookkeeping.domain.MonthBudget
 import com.yoga.bookkeeping.domain.SpendingSummary
+import com.yoga.bookkeeping.ui.theme.Motion
 import java.time.YearMonth
 
 @Composable
@@ -47,26 +50,41 @@ fun MonthBudgetCard(
     onClick: () -> Unit,
 ) {
     val progress = LedgerMath.budgetProgress(summary, budget.effectiveAmountCents)
-    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text(
-                if (month == YearMonth.now()) "本月额度" else "${formatMonth(month)}额度",
-                fontWeight = FontWeight.SemiBold,
-            )
+    Card(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        colors = androidx.compose.material3.CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+    ) {
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             if (progress.limitCents == null) {
-                Text("未设置额度", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    "额度与提醒互不影响；未设置时仍可正常记账、看日报和接收提醒。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Button(onClick = onClick) { Text("设置 ${formatMonth(month)} 的额度") }
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (month == YearMonth.now()) "本月额度" else "${formatMonth(month)}额度",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text("未设置额度", style = MaterialTheme.typography.titleMedium)
+                    }
+                    TextButton(onClick = onClick) { Text("设置额度") }
+                }
             } else {
+                Text(
+                    if (month == YearMonth.now()) "本月额度" else "${formatMonth(month)}额度",
+                    fontWeight = FontWeight.SemiBold,
+                )
                 val limit = progress.limitCents
                 val fraction = when {
                     limit == 0L -> if (progress.spentCents > 0) 1f else 0f
                     else -> (progress.spentCents.toDouble() / limit.toDouble()).coerceIn(0.0, 1.0).toFloat()
                 }
+                val animatedFraction by animateFloatAsState(
+                    targetValue = fraction,
+                    animationSpec = tween(Motion.Long),
+                    label = "monthBudgetBar",
+                )
                 Row(Modifier.fillMaxWidth()) {
                     Text(Money.format(limit), modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                     Text(
@@ -85,7 +103,7 @@ fun MonthBudgetCard(
                 ) {
                     if (fraction > 0f) {
                         Box(
-                            Modifier.fillMaxWidth(fraction).height(10.dp)
+                            Modifier.fillMaxWidth(animatedFraction).height(10.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
                                     if (progress.state == BudgetState.EXCEEDED || progress.state == BudgetState.REACHED)

@@ -2,6 +2,17 @@ package com.yoga.bookkeeping.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,9 +39,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.yoga.bookkeeping.domain.EntrySource
@@ -42,6 +56,7 @@ import com.yoga.bookkeeping.notify.NightlyKind
 import com.yoga.bookkeeping.notify.NotificationRoute
 import com.yoga.bookkeeping.notify.NotificationRouteKind
 import com.yoga.bookkeeping.notify.NotificationSystemState
+import com.yoga.bookkeeping.ui.theme.Motion
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -67,6 +82,7 @@ fun BookkeepingApp(
 ) {
     val state by viewModel.state.collectAsState()
     var tab by remember { mutableStateOf(MainTab.HOME) }
+    var homeMonthText by rememberSaveable { mutableStateOf(YearMonth.now().toString()) }
     var showAdd by remember { mutableStateOf(false) }
     var selectedEntry by remember { mutableStateOf<EntryView?>(null) }
     var statusPreset by remember { mutableStateOf<EntryStatus?>(null) }
@@ -162,7 +178,6 @@ fun BookkeepingApp(
         viewModel.clearMessage()
     }
 
-    Box(Modifier.fillMaxSize()) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         snackbarHost = { SnackbarHost(snackbarHost) },
@@ -172,14 +187,27 @@ fun BookkeepingApp(
                     NavigationBarItem(
                         selected = tab == item,
                         onClick = { tab = item },
-                        icon = { Icon(item.icon, item.label) },
+                        icon = {
+                            val iconScale by animateFloatAsState(
+                                targetValue = if (tab == item) 1.08f else 1f,
+                                animationSpec = tween(Motion.Medium),
+                                label = "tabIcon",
+                            )
+                            Icon(item.icon, item.label, modifier = Modifier.scale(iconScale))
+                        },
                         label = { Text(item.label) },
                     )
                 }
             }
         },
         floatingActionButton = {
-            if (tab != MainTab.SETTINGS) {
+            AnimatedVisibility(
+                visible = tab != MainTab.SETTINGS && !(tab == MainTab.HOME && state.entries.isEmpty()),
+                enter = fadeIn(tween(Motion.Medium)) +
+                    scaleIn(initialScale = 0.85f, animationSpec = tween(Motion.Medium)),
+                exit = fadeOut(tween(Motion.Short)) +
+                    scaleOut(targetScale = 0.85f, animationSpec = tween(Motion.Short)),
+            ) {
                 ExtendedFloatingActionButton(
                     onClick = { showAdd = true },
                     icon = { Icon(Icons.Default.Add, null) },
@@ -189,79 +217,106 @@ fun BookkeepingApp(
         },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            when (tab) {
-                MainTab.HOME -> HomeScreen(
-                    state = state,
-                    notificationAccessGranted = notificationAccessGranted,
-                    onOpenLedger = { status, uncategorized ->
-                        statusPreset = status
-                        uncategorizedPreset = uncategorized
-                        attentionPreset = false
-                        datePreset = null
-                        presetNonce++
-                        tab = MainTab.LEDGER
-                    },
-                    onEditEntry = { selectedEntry = it },
-                    onOpenNotificationSettings = onOpenNotificationSettings,
-                    onOpenBackup = { tab = MainTab.SETTINGS },
-                    onOpenBudget = { budgetMonth = it },
-                )
-                MainTab.LEDGER -> LedgerScreen(
-                    state = state,
-                    statusPreset = statusPreset,
-                    uncategorizedPreset = uncategorizedPreset,
-                    attentionPreset = attentionPreset,
-                    datePreset = datePreset,
-                    presetNonce = presetNonce,
-                    onEditEntry = { selectedEntry = it },
-                )
-                MainTab.STATS -> StatsScreen(
-                    state = state,
-                    dailyPreset = dailyPreset,
-                    onEditEntry = { selectedEntry = it },
-                    onOpenPending = ::openAttention,
-                    onOpenBudget = { budgetMonth = it },
-                )
-                MainTab.SETTINGS -> SettingsScreen(
-                    state = state,
-                    notificationAccessGranted = notificationAccessGranted,
-                    notificationSystemState = notificationSystemState,
-                    onOpenNotifications = onOpenNotificationSettings,
-                    onOpenAppNotificationSettings = onOpenAppNotificationSettings,
-                    onOpenExactAlarmSettings = onOpenExactAlarmSettings,
-                    onToggleNightly = ::requestNightlyToggle,
-                    onSetNightlyTime = viewModel::setNightlyTime,
-                    onSetLockScreenDetails = viewModel::setLockScreenDetails,
-                    onPickPaymentScreenshot = {
-                        onBeforeExternalActivity()
-                        screenshotLauncher.launch(
-                            androidx.activity.result.PickVisualMediaRequest(
-                                ActivityResultContracts.PickVisualMedia.ImageOnly,
+            AnimatedContent(
+                targetState = tab,
+                transitionSpec = {
+                    val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                    (
+                        slideInHorizontally(tween(Motion.Medium)) { width -> direction * width / 12 } +
+                            fadeIn(tween(Motion.Medium))
+                        ).togetherWith(
+                        slideOutHorizontally(tween(Motion.Short)) { width -> -direction * width / 12 } +
+                            fadeOut(tween(Motion.Instant)),
+                    )
+                },
+                label = "tabContent",
+            ) { current ->
+                Box(Modifier.fillMaxSize()) {
+                    when (current) {
+                        MainTab.HOME -> HomeScreen(
+                            state = state,
+                            month = YearMonth.parse(homeMonthText),
+                            onMonthChange = { homeMonthText = it.toString() },
+                            notificationAccessGranted = notificationAccessGranted,
+                            onOpenLedger = { status, uncategorized ->
+                                statusPreset = status
+                                uncategorizedPreset = uncategorized
+                                attentionPreset = false
+                                datePreset = null
+                                presetNonce++
+                                tab = MainTab.LEDGER
+                            },
+                            onEditEntry = { selectedEntry = it },
+                            onOpenNotificationSettings = onOpenNotificationSettings,
+                            onOpenBackup = { tab = MainTab.SETTINGS },
+                            onOpenBudget = { budgetMonth = it },
+                            onAddEntry = { showAdd = true },
+                        )
+                        MainTab.LEDGER -> LedgerScreen(
+                            state = state,
+                            statusPreset = statusPreset,
+                            uncategorizedPreset = uncategorizedPreset,
+                            attentionPreset = attentionPreset,
+                            datePreset = datePreset,
+                            presetNonce = presetNonce,
+                            onEditEntry = { selectedEntry = it },
+                        )
+                        MainTab.STATS -> StatsScreen(
+                            state = state,
+                            dailyPreset = dailyPreset,
+                            onEditEntry = { selectedEntry = it },
+                            onOpenPending = ::openAttention,
+                            onOpenBudget = { budgetMonth = it },
+                        )
+                        MainTab.SETTINGS -> SettingsScreen(
+                            state = state,
+                            notificationAccessGranted = notificationAccessGranted,
+                            notificationSystemState = notificationSystemState,
+                            actions = SettingsActions(
+                                openNotificationAccess = onOpenNotificationSettings,
+                                openAppNotificationSettings = onOpenAppNotificationSettings,
+                                openExactAlarmSettings = onOpenExactAlarmSettings,
+                                toggleNightly = ::requestNightlyToggle,
+                                setNightlyTime = viewModel::setNightlyTime,
+                                setLockScreenDetails = viewModel::setLockScreenDetails,
+                                pickScreenshot = {
+                                    onBeforeExternalActivity()
+                                    screenshotLauncher.launch(
+                                        androidx.activity.result.PickVisualMediaRequest(
+                                            ActivityResultContracts.PickVisualMedia.ImageOnly,
+                                        ),
+                                    )
+                                },
+                                importBills = { showImportSetup = true },
+                                encryptedBackup = { showBackupPassword = true },
+                                csvExport = { showCsvWarning = true },
+                                restore = {
+                                    onBeforeExternalActivity()
+                                    restoreLauncher.launch(arrayOf("application/octet-stream", "application/*", "*/*"))
+                                },
+                                setAppLock = viewModel::setAppLock,
+                                setBackupReminder = viewModel::setBackupReminder,
+                                undoImport = viewModel::undoImport,
+                                deleteAll = viewModel::clearAllLedgerData,
+                                restoreLatestSafety = viewModel::restoreLatestSafetySnapshot,
+                                addChannel = viewModel::addChannel,
+                                updateChannel = viewModel::updateChannel,
+                                addCategory = viewModel::addCategory,
+                                updateCategory = viewModel::updateCategory,
+                                saveRule = viewModel::saveRule,
+                                toggleRule = viewModel::toggleRule,
                             ),
                         )
-                    },
-                    onImportBills = { showImportSetup = true },
-                    onEncryptedBackup = { showBackupPassword = true },
-                    onCsvExport = { showCsvWarning = true },
-                    onRestore = {
-                        onBeforeExternalActivity()
-                        restoreLauncher.launch(arrayOf("application/octet-stream", "application/*", "*/*"))
-                    },
-                    onSetAppLock = viewModel::setAppLock,
-                    onSetBackupReminder = viewModel::setBackupReminder,
-                    onUndoImport = viewModel::undoImport,
-                    onDeleteAll = viewModel::clearAllLedgerData,
-                    onRestoreLatestSafety = viewModel::restoreLatestSafetySnapshot,
-                    onAddChannel = viewModel::addChannel,
-                    onUpdateChannel = viewModel::updateChannel,
-                    onAddCategory = viewModel::addCategory,
-                    onUpdateCategory = viewModel::updateCategory,
-                    onSaveRule = viewModel::saveRule,
-                    onToggleRule = viewModel::toggleRule,
-                )
+                    }
+                }
             }
-            if (state.busy) {
-                LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp))
+            AnimatedVisibility(
+                visible = state.busy,
+                enter = fadeIn(tween(Motion.Short)),
+                exit = fadeOut(tween(Motion.Short)),
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
+                LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
             }
         }
     }
@@ -305,7 +360,6 @@ fun BookkeepingApp(
             onSaveRecurring = { viewModel.saveRecurringBudget(month, it) },
             onDismiss = { budgetMonth = null },
         )
-    }
     }
     state.duplicateDraft?.let {
         DuplicateWarningDialog(

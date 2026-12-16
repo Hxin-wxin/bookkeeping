@@ -1,21 +1,31 @@
 package com.yoga.bookkeeping.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -39,230 +49,278 @@ import androidx.compose.ui.window.DialogProperties
 import com.yoga.bookkeeping.domain.Category
 import com.yoga.bookkeeping.domain.CategoryKind
 import com.yoga.bookkeeping.domain.Channel
-import com.yoga.bookkeeping.domain.ClassificationRule
-import com.yoga.bookkeeping.domain.EntrySource
 import com.yoga.bookkeeping.notify.NightlyKind
 import com.yoga.bookkeeping.notify.NightlyTime
 import com.yoga.bookkeeping.notify.NotificationSystemState
+import com.yoga.bookkeeping.ui.components.LedgerTopBar
+import com.yoga.bookkeeping.ui.components.SettingsGroup
+import com.yoga.bookkeeping.ui.components.SettingsRow
+import com.yoga.bookkeeping.ui.components.StatusChip
+import com.yoga.bookkeeping.ui.theme.Dimens
+import com.yoga.bookkeeping.ui.theme.Motion
+
+/**
+ * 设置页回调用一个数据类收口。
+ * 改造前是 22 个函数参数从 MainActivity 一路透传到这一层，签名比内容还长。
+ */
+data class SettingsActions(
+    val openNotificationAccess: () -> Unit,
+    val openAppNotificationSettings: () -> Unit,
+    val openExactAlarmSettings: () -> Unit,
+    val toggleNightly: (NightlyKind, Boolean) -> Unit,
+    val setNightlyTime: (NightlyKind, NightlyTime) -> Unit,
+    val setLockScreenDetails: (Boolean) -> Unit,
+    val pickScreenshot: () -> Unit,
+    val importBills: () -> Unit,
+    val encryptedBackup: () -> Unit,
+    val csvExport: () -> Unit,
+    val restore: () -> Unit,
+    val setAppLock: (Boolean) -> Unit,
+    val setBackupReminder: (Boolean, Int) -> Unit,
+    val undoImport: (Long) -> Unit,
+    val deleteAll: () -> Unit,
+    val restoreLatestSafety: () -> Unit,
+    val addChannel: (String) -> Unit,
+    val updateChannel: (Channel, String, Boolean) -> Unit,
+    val addCategory: (String, CategoryKind, Long?) -> Unit,
+    val updateCategory: (Category, String, Boolean) -> Unit,
+    val saveRule: (String, Long, Long) -> Unit,
+    val toggleRule: (Long, Boolean) -> Unit,
+)
 
 @Composable
 fun SettingsScreen(
     state: UiState,
     notificationAccessGranted: Boolean,
     notificationSystemState: NotificationSystemState,
-    onOpenNotifications: () -> Unit,
-    onOpenAppNotificationSettings: () -> Unit,
-    onOpenExactAlarmSettings: () -> Unit,
-    onToggleNightly: (NightlyKind, Boolean) -> Unit,
-    onSetNightlyTime: (NightlyKind, NightlyTime) -> Unit,
-    onSetLockScreenDetails: (Boolean) -> Unit,
-    onPickPaymentScreenshot: () -> Unit,
-    onImportBills: () -> Unit,
-    onEncryptedBackup: () -> Unit,
-    onCsvExport: () -> Unit,
-    onRestore: () -> Unit,
-    onSetAppLock: (Boolean) -> Unit,
-    onSetBackupReminder: (Boolean, Int) -> Unit,
-    onUndoImport: (Long) -> Unit,
-    onDeleteAll: () -> Unit,
-    onRestoreLatestSafety: () -> Unit,
-    onAddChannel: (String) -> Unit,
-    onUpdateChannel: (Channel, String, Boolean) -> Unit,
-    onAddCategory: (String, CategoryKind, Long?) -> Unit,
-    onUpdateCategory: (Category, String, Boolean) -> Unit,
-    onSaveRule: (String, Long, Long) -> Unit,
-    onToggleRule: (Long, Boolean) -> Unit,
+    actions: SettingsActions,
 ) {
     var manager by remember { mutableStateOf<Manager?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmSafetyRestore by remember { mutableStateOf(false) }
 
-    LazyColumn(
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        item {
-            Text("设置", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Text("自动捕获、备份和账本规则都在这里管理。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        item {
-            SectionCard(
-                title = if (notificationAccessGranted) "通知访问已授权" else "通知访问未授权",
-                subtitle = if (notificationAccessGranted)
-                    "仅解析支付宝、微信明确的付款或退款通知，生成待确认记录。"
-                else "自动捕获已暂停；手工记账和导入仍可使用。",
-            ) {
-                FilledTonalButton(onClick = onOpenNotifications) {
-                    Text(if (notificationAccessGranted) "管理系统通知访问" else "去授权")
-                }
-            }
-        }
-        item {
-            NightlySettingsCard(
-                state = state,
-                system = notificationSystemState,
-                onToggle = onToggleNightly,
-                onSetTime = onSetNightlyTime,
-                onOpenNotificationSettings = onOpenAppNotificationSettings,
-                onOpenExactAlarmSettings = onOpenExactAlarmSettings,
-                onSetLockScreenDetails = onSetLockScreenDetails,
-            )
-        }
-        item {
-            SectionCard(
-                title = "主动补录一笔付款",
-                subtitle = "可在支付宝或微信付款详情页使用“分享”发送给记账本；图片只在本机识别，一张图只对应一笔交易，结果始终先待确认。",
-            ) {
-                FilledTonalButton(onClick = onPickPaymentScreenshot) { Text("选择一张付款截图") }
-            }
-        }
-        item {
-            SectionCard(
-                title = "导入官方账单",
-                subtitle = "导入支付宝或微信导出的 CSV 或加密 ZIP。明确交易单号可自动确认和补充证据；相似记录只提示，冲突会暂停统计。",
-            ) {
-                Button(onClick = onImportBills) { Text("选择账单并预览") }
-            }
-        }
-        item {
-            SectionCard(
-                title = "备份与导出",
-                subtitle = when (state.lastBackupAt) {
-                    null -> "还没有成功的完整备份。"
-                    else -> "上次完整备份：${formatFullDateTime(state.lastBackupAt)}"
-                },
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onEncryptedBackup, modifier = Modifier.weight(1f)) {
-                        Text("加密完整备份")
-                    }
-                    OutlinedButton(onClick = onCsvExport, modifier = Modifier.weight(1f)) {
-                        Text("明文 CSV")
-                    }
-                }
-                OutlinedButton(onClick = onRestore, modifier = Modifier.fillMaxWidth()) {
-                    Text("从完整备份恢复")
-                }
-            }
-        }
-        item {
-            SectionCard(
-                title = "备份提醒",
-                subtitle = "只有账本出现变化且超过间隔未备份时才提醒；不会自动上传。",
-                trailing = {
-                    Switch(
-                        checked = state.backupReminderEnabled,
-                        onCheckedChange = { onSetBackupReminder(it, state.backupReminderDays) },
-                    )
-                },
-            ) {
-                if (state.backupReminderEnabled) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(7 to "7 天", 14 to "14 天", 30 to "30 天").forEach { (days, label) ->
-                            FilterChip(
-                                selected = state.backupReminderDays == days,
-                                onClick = { onSetBackupReminder(true, days) },
-                                label = { Text(label) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        item {
-            SectionCard(
-                title = "应用启动锁",
-                subtitle = "使用手机已有的指纹、面容或锁屏凭证；冷启动和后台超过约一分钟后验证。",
-                trailing = {
-                    Switch(checked = state.appLockEnabled, onCheckedChange = onSetAppLock)
-                },
-            )
-        }
-        item {
-            SectionCard(title = "账本维护", subtitle = "分类、渠道和商户规则只影响以后；不会自动改写已确认账目。") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = { manager = Manager.CATEGORIES }, modifier = Modifier.weight(1f)) {
-                        Text("分类")
-                    }
-                    FilledTonalButton(onClick = { manager = Manager.CHANNELS }, modifier = Modifier.weight(1f)) {
-                        Text("渠道")
-                    }
-                    FilledTonalButton(onClick = { manager = Manager.RULES }, modifier = Modifier.weight(1f)) {
-                        Text("规则")
-                    }
-                }
-            }
-        }
-        if (state.imports.isNotEmpty()) {
+    Column(Modifier.fillMaxWidth()) {
+        LedgerTopBar(title = "设置", subtitle = "捕获、备份与账本规则")
+        LazyColumn(
+            contentPadding = PaddingValues(
+                start = Dimens.Gutter,
+                end = Dimens.Gutter,
+                top = Dimens.Tight,
+                bottom = Dimens.ListBottomInset,
+            ),
+            verticalArrangement = Arrangement.spacedBy(Dimens.Gutter),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             item {
-                Text("导入记录", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                SettingsGroup(
+                    title = "自动捕获",
+                    description = "只解析支付宝、微信明确的付款与退款，结果一律先待确认。",
+                ) {
+                    SettingsRow(
+                        title = "通知访问",
+                        subtitle = if (notificationAccessGranted) {
+                            "已授权，后台付款通知会生成待确认记录"
+                        } else {
+                            "未授权；手工记账、截图与账单导入不受影响"
+                        },
+                        icon = Icons.Outlined.NotificationsActive,
+                        onClick = actions.openNotificationAccess,
+                        trailing = { StatusChip(if (notificationAccessGranted) "已授权" else "未授权", notificationAccessGranted) },
+                    )
+                    SettingsRow(
+                        title = "付款截图补录",
+                        subtitle = "一张图只对应一笔交易，本机识别且不保存原图",
+                        icon = Icons.Outlined.Image,
+                        onClick = actions.pickScreenshot,
+                    )
+                    SettingsRow(
+                        title = "导入官方账单",
+                        subtitle = "CSV / TXT / 加密 ZIP，可整批撤销",
+                        icon = Icons.Outlined.UploadFile,
+                        onClick = actions.importBills,
+                        showDivider = false,
+                    )
+                }
             }
-            items(state.imports, key = { it.id }) { summary ->
-                Card(Modifier.fillMaxWidth()) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+
+            item {
+                NightlySettingsCard(
+                    state = state,
+                    system = notificationSystemState,
+                    onToggle = actions.toggleNightly,
+                    onSetTime = actions.setNightlyTime,
+                    onOpenNotificationSettings = actions.openAppNotificationSettings,
+                    onOpenExactAlarmSettings = actions.openExactAlarmSettings,
+                    onSetLockScreenDetails = actions.setLockScreenDetails,
+                )
+            }
+
+            item {
+                val lastBackup = state.lastBackupAt
+                SettingsGroup(title = "数据与备份") {
+                    SettingsRow(
+                        title = "加密完整备份",
+                        subtitle = if (lastBackup == null) "还没有成功的完整备份" else "上次备份：${formatFullDateTime(lastBackup)}",
+                        icon = Icons.Outlined.Save,
+                        onClick = actions.encryptedBackup,
+                    )
+                    SettingsRow(
+                        title = "导出明文 CSV",
+                        subtitle = "不含密码，导出后请自行保管",
+                        icon = Icons.Outlined.Description,
+                        onClick = actions.csvExport,
+                    )
+                    SettingsRow(
+                        title = "从完整备份恢复",
+                        subtitle = "替换式恢复，恢复前自动生成本机快照",
+                        icon = Icons.Outlined.Restore,
+                        onClick = actions.restore,
+                    )
+                    SettingsRow(
+                        title = "备份提醒",
+                        subtitle = if (state.backupReminderEnabled) {
+                            "超过 ${state.backupReminderDays} 天未备份时提醒"
+                        } else {
+                            "已关闭；不会自动上传任何数据"
+                        },
+                        icon = Icons.Outlined.Notifications,
+                        showDivider = state.backupReminderEnabled,
+                        trailing = {
+                            Switch(
+                                checked = state.backupReminderEnabled,
+                                onCheckedChange = { actions.setBackupReminder(it, state.backupReminderDays) },
+                            )
+                        },
+                    )
+                    AnimatedVisibility(
+                        visible = state.backupReminderEnabled,
+                        enter = fadeIn(tween(Motion.Short)) + expandVertically(tween(Motion.Medium)),
+                        exit = shrinkVertically(tween(Motion.Short)),
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(summary.filename, fontWeight = FontWeight.SemiBold, maxLines = 2)
-                            Text(
-                                "${formatFullDateTime(summary.importedAt)} · 新增 ${summary.insertedCount} · 合并 ${summary.mergedCount} · 排除 ${summary.excludedCount}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.Gutter, vertical = Dimens.Small),
+                            horizontalArrangement = Arrangement.spacedBy(Dimens.Small),
+                        ) {
+                            listOf(7 to "7 天", 14 to "14 天", 30 to "30 天").forEach { (days, label) ->
+                                FilterChip(
+                                    selected = state.backupReminderDays == days,
+                                    onClick = { actions.setBackupReminder(true, days) },
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                SettingsGroup(title = "安全") {
+                    SettingsRow(
+                        title = "应用启动锁",
+                        subtitle = "使用手机已有的指纹、面容或锁屏凭证；后台超过约一分钟后验证",
+                        icon = Icons.Outlined.Notifications,
+                        showDivider = false,
+                        trailing = {
+                            Switch(checked = state.appLockEnabled, onCheckedChange = actions.setAppLock)
+                        },
+                    )
+                }
+            }
+
+            item {
+                SettingsGroup(
+                    title = "账本维护",
+                    description = "分类、渠道和商户规则只影响以后，不会自动改写已确认账目。",
+                ) {
+                    SettingsRow(title = "分类", subtitle = "两级分类，可停用", onClick = { manager = Manager.CATEGORIES })
+                    SettingsRow(title = "渠道", subtitle = "支付宝、微信、银行卡、现金及自定义", onClick = { manager = Manager.CHANNELS })
+                    SettingsRow(
+                        title = "商户规则",
+                        subtitle = "商户关键词 → 分类建议",
+                        onClick = { manager = Manager.RULES },
+                        showDivider = false,
+                    )
+                }
+            }
+
+            if (state.imports.isNotEmpty()) {
+                item {
+                    SettingsGroup(title = "导入记录", description = "整批撤销只会回滚这一批导入带来的改动。") {
+                        state.imports.forEachIndexed { index, summary ->
+                            SettingsRow(
+                                title = summary.filename,
+                                subtitle = "${formatFullDateTime(summary.importedAt)} · 新增 ${summary.insertedCount} · 合并 ${summary.mergedCount} · 排除 ${summary.excludedCount}",
+                                showDivider = index != state.imports.lastIndex,
+                                trailing = {
+                                    if (summary.undone) {
+                                        Text(
+                                            "已撤销",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    } else {
+                                        TextButton(onClick = { actions.undoImport(summary.id) }) { Text("撤销整批") }
+                                    }
+                                },
                             )
                         }
-                        if (summary.undone) {
-                            Text("已撤销", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else {
-                            TextButton(onClick = { onUndoImport(summary.id) }) { Text("撤销整批") }
-                        }
                     }
                 }
             }
-        }
-        item {
-            SectionCard(
-                title = "隐私与清空",
-                subtitle = "应用不申请网络权限，不包含广告、统计或崩溃上报。清空会删除账目、规则、额度、修改历史、关联证据和导入记录，无法撤销；分类、渠道与提醒偏好保留。请先做完整备份。",
-            ) {
-                if (state.safetySnapshots.isNotEmpty()) {
-                    Text(
-                        "最近本机安全快照：${formatFullDateTime(state.safetySnapshots.first().modifiedAt)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+
+            item {
+                SettingsGroup(
+                    title = "危险操作",
+                    description = "清空前请先做一次完整备份。清空会删除账目、规则、额度、修改历史、关联证据和导入记录，分类、渠道与提醒偏好保留。",
+                ) {
+                    if (state.safetySnapshots.isNotEmpty()) {
+                        SettingsRow(
+                            title = "恢复最近的本机安全快照",
+                            subtitle = "快照时间：${formatFullDateTime(state.safetySnapshots.first().modifiedAt)}",
+                            icon = Icons.Outlined.History,
+                            onClick = { confirmSafetyRestore = true },
+                        )
+                    }
+                    SettingsRow(
+                        title = "彻底清空账本",
+                        subtitle = "删除后无法在应用内撤销",
+                        icon = Icons.Outlined.DeleteForever,
+                        onClick = { confirmDelete = true },
+                        showDivider = false,
+                        danger = true,
                     )
-                    OutlinedButton(onClick = { confirmSafetyRestore = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text("恢复最近的本机安全快照")
-                    }
-                }
-                OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("彻底清空账本", color = MaterialTheme.colorScheme.error)
                 }
             }
+
+            item {
+                Text(
+                    "应用不申请网络权限，也不包含广告、统计或崩溃上报。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = Dimens.Tight),
+                )
+            }
         }
-        item { Spacer(Modifier.height(72.dp)) }
     }
 
     when (manager) {
         Manager.CATEGORIES -> CategoryManager(
             state = state,
             onDismiss = { manager = null },
-            onAdd = onAddCategory,
-            onUpdate = onUpdateCategory,
+            onAdd = actions.addCategory,
+            onUpdate = actions.updateCategory,
         )
         Manager.CHANNELS -> ChannelManager(
             state = state,
             onDismiss = { manager = null },
-            onAdd = onAddChannel,
-            onUpdate = onUpdateChannel,
+            onAdd = actions.addChannel,
+            onUpdate = actions.updateChannel,
         )
         Manager.RULES -> RuleManager(
             state = state,
             onDismiss = { manager = null },
-            onSave = onSaveRule,
-            onToggle = onToggleRule,
+            onSave = actions.saveRule,
+            onToggle = actions.toggleRule,
         )
         null -> Unit
     }
@@ -271,7 +329,7 @@ fun SettingsScreen(
             title = "彻底清空账本？",
             text = "这会删除所有账目、商户规则、额度、修改历史、关联证据、导入记录和备份时间。分类、渠道与通知偏好保留。此操作不能在应用内撤销；本机安全快照仅在恢复备份前自动生成。",
             confirmLabel = "确认彻底清空",
-            onConfirm = { confirmDelete = false; onDeleteAll() },
+            onConfirm = { confirmDelete = false; actions.deleteAll() },
             onDismiss = { confirmDelete = false },
             destructive = true,
         )
@@ -281,12 +339,11 @@ fun SettingsScreen(
             title = "恢复最近的本机安全快照？",
             text = "当前账本会被替换为最近一次“恢复完整备份”之前自动保存的账本。这个快照只保存在本机，不能用于换机。",
             confirmLabel = "确认恢复快照",
-            onConfirm = { confirmSafetyRestore = false; onRestoreLatestSafety() },
+            onConfirm = { confirmSafetyRestore = false; actions.restoreLatestSafety() },
             onDismiss = { confirmSafetyRestore = false },
         )
     }
 }
-
 private enum class Manager { CATEGORIES, CHANNELS, RULES }
 
 @Composable

@@ -2,11 +2,11 @@ package com.yoga.bookkeeping.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.dp
 import com.yoga.bookkeeping.notify.NightlyKind
 import com.yoga.bookkeeping.notify.NightlyTime
 import com.yoga.bookkeeping.notify.NotificationSystemState
+import com.yoga.bookkeeping.ui.components.SettingsGroup
+import com.yoga.bookkeeping.ui.components.SettingsRow
 
 @Composable
 fun NightlySettingsCard(
@@ -37,70 +39,92 @@ fun NightlySettingsCard(
 ) {
     var editingKind by remember { mutableStateOf<NightlyKind?>(null) }
 
-    SectionCard(
+    val reminderStatus = notificationStatus(
+        enabled = state.nightlyReminderEnabled,
+        system = system,
+        channelEnabled = system.reminderChannelEnabled,
+        scheduledTime = state.nightlyReminderTime.label(),
+    )
+    val summaryStatus = notificationStatus(
+        enabled = state.nightlySummaryEnabled,
+        system = system,
+        channelEnabled = system.summaryChannelEnabled,
+        scheduledTime = state.nightlySummaryTime.label(),
+    )
+
+    SettingsGroup(
         title = "每日提醒与日报",
-        subtitle = "按设备当前时区和自定义时间发普通通知；所有内容只在本机生成。",
+        description = "按设备当前时区发送普通通知，内容只在本机生成。",
     ) {
-        Text(
-            "“准点发送”使用系统的“闹钟与提醒”权限，只用于按时触发普通通知；不会创建或启动闹钟，不会持续响铃或全屏弹出。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        NightlySettingRow(
+        SettingsRow(
             title = "账目核对",
-            timeLabel = state.nightlyReminderTime.label(),
-            checked = state.nightlyReminderEnabled,
-            status = notificationStatus(
-                enabled = state.nightlyReminderEnabled,
-                system = system,
-                channelEnabled = system.reminderChannelEnabled,
-                scheduledTime = state.nightlyReminderTime.label(),
-            ),
-            onCheckedChange = { onToggle(NightlyKind.REMINDER, it) },
-            onEditTime = { editingKind = NightlyKind.REMINDER },
+            subtitle = reminderStatus,
+            trailing = {
+                NightlyRowTrailing(
+                    timeLabel = state.nightlyReminderTime.label(),
+                    checked = state.nightlyReminderEnabled,
+                    onCheckedChange = { onToggle(NightlyKind.REMINDER, it) },
+                    onEditTime = { editingKind = NightlyKind.REMINDER },
+                )
+            },
         )
         if (needsNotificationSettings(state.nightlyReminderEnabled, system, system.reminderChannelEnabled)) {
-            FilledTonalButton(onClick = onOpenNotificationSettings, modifier = Modifier.fillMaxWidth()) {
-                Text(notificationSettingsLabel(system))
-            }
+            SettingsRow(
+                title = notificationSettingsLabel(system),
+                subtitle = "系统通知被关闭时，提醒不会送达",
+                onClick = onOpenNotificationSettings,
+            )
         }
         if (state.nightlyReminderEnabled && !system.exactAlarmAllowed) {
-            FilledTonalButton(onClick = onOpenExactAlarmSettings, modifier = Modifier.fillMaxWidth()) {
-                Text("允许准点发送（当前由系统决定时间）")
-            }
+            SettingsRow(
+                title = "允许准点发送",
+                subtitle = "当前由系统决定实际送达时间",
+                onClick = onOpenExactAlarmSettings,
+            )
         }
-
-        NightlySettingRow(
+        SettingsRow(
             title = "每日总结",
-            timeLabel = state.nightlySummaryTime.label(),
-            checked = state.nightlySummaryEnabled,
-            status = notificationStatus(
-                enabled = state.nightlySummaryEnabled,
-                system = system,
-                channelEnabled = system.summaryChannelEnabled,
-                scheduledTime = state.nightlySummaryTime.label(),
-            ),
-            onCheckedChange = { onToggle(NightlyKind.SUMMARY, it) },
-            onEditTime = { editingKind = NightlyKind.SUMMARY },
+            subtitle = summaryStatus,
+            trailing = {
+                NightlyRowTrailing(
+                    timeLabel = state.nightlySummaryTime.label(),
+                    checked = state.nightlySummaryEnabled,
+                    onCheckedChange = { onToggle(NightlyKind.SUMMARY, it) },
+                    onEditTime = { editingKind = NightlyKind.SUMMARY },
+                )
+            },
         )
         if (needsNotificationSettings(state.nightlySummaryEnabled, system, system.summaryChannelEnabled)) {
-            FilledTonalButton(onClick = onOpenNotificationSettings, modifier = Modifier.fillMaxWidth()) {
-                Text(notificationSettingsLabel(system))
-            }
+            SettingsRow(
+                title = notificationSettingsLabel(system),
+                subtitle = "系统通知被关闭时，总结不会送达",
+                onClick = onOpenNotificationSettings,
+            )
         }
         if (state.nightlySummaryEnabled && !system.exactAlarmAllowed) {
-            FilledTonalButton(onClick = onOpenExactAlarmSettings, modifier = Modifier.fillMaxWidth()) {
-                Text("允许准点发送（当前由系统决定时间）")
-            }
+            SettingsRow(
+                title = "允许准点发送",
+                subtitle = "当前由系统决定实际送达时间",
+                onClick = onOpenExactAlarmSettings,
+            )
         }
-
-        NightlySettingRow(
+        SettingsRow(
             title = "锁屏始终显示详情",
-            checked = state.showDetailsOnLockScreen,
-            status = if (state.showDetailsOnLockScreen)
-                "锁屏通知会显示金额、商户和分类。"
-            else "默认：锁屏只显示提醒类型，解锁后展开完整内容。",
-            onCheckedChange = onSetLockScreenDetails,
+            subtitle = if (state.showDetailsOnLockScreen) {
+                "锁屏通知会显示金额、商户和分类"
+            } else {
+                "默认：锁屏只显示提醒类型，解锁后展开"
+            },
+            showDivider = false,
+            trailing = {
+                Switch(checked = state.showDetailsOnLockScreen, onCheckedChange = onSetLockScreenDetails)
+            },
+        )
+        Text(
+            "“准点发送”只使用系统的“闹钟与提醒”权限来按时触发通知，不会创建闹钟，也不会全屏弹出。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
         )
     }
 
@@ -119,29 +143,21 @@ fun NightlySettingsCard(
 }
 
 @Composable
-private fun NightlySettingRow(
-    title: String,
+private fun NightlyRowTrailing(
+    timeLabel: String,
     checked: Boolean,
-    status: String,
     onCheckedChange: (Boolean) -> Unit,
-    timeLabel: String? = null,
-    onEditTime: (() -> Unit)? = null,
+    onEditTime: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-            Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Column(horizontalAlignment = Alignment.End) {
-            if (timeLabel != null && onEditTime != null) {
-                TextButton(onClick = onEditTime) { Text(timeLabel) }
-            }
-            Switch(checked = checked, onCheckedChange = onCheckedChange)
-        }
+        TextButton(
+            onClick = onEditTime,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        ) { Text(timeLabel) }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
